@@ -1,0 +1,7 @@
+[package]
+name = "avocet-tutor"
+version = "0.0.1"
+edition = "2026"
+
+[dependencies]
+avocet-terminal = { git = "https://github.com/avocet-lang/avocet-terminal.git" }
