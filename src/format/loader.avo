@@ -356,26 +356,135 @@ fn split_object_array(raw: str, cs: [str], offsets: [i64], arr_start: i64, arr_e
     return Err(syntax_err_at(cs, arr_start, "unterminated array '{field_name}'"))
 }
 
-fn decode_str_field(slice: str, field_name: str) -> Result<str, schema.HelpFormatError> {
+pub struct JsonField {
+    pub key: str
+    pub value: str
+}
+
+pub fn decode_json_string(slice: str, field_name: str) -> Result<str, schema.HelpFormatError> {
     match json.decode<str>(slice) {
         Ok(v) => return Ok(v)
         Err(e) => return Err(schema.json_syntax_error("invalid string for '{field_name}': {e.msg}"))
     }
 }
 
-fn decode_int_field(slice: str, field_name: str) -> Result<i64, schema.HelpFormatError> {
+pub fn decode_json_int(slice: str, field_name: str) -> Result<i64, schema.HelpFormatError> {
     match json.decode<i64>(slice) {
         Ok(v) => return Ok(v)
         Err(e) => return Err(schema.json_syntax_error("invalid integer for '{field_name}': {e.msg}"))
     }
 }
 
-fn strip_utf8_bom(text: str) -> str {
-    let bom = "﻿"
+pub fn decode_json_bool(slice: str, field_name: str) -> Result<bool, schema.HelpFormatError> {
+    match json.decode<bool>(slice) {
+        Ok(v) => return Ok(v)
+        Err(e) => return Err(schema.json_syntax_error("invalid boolean for '{field_name}': {e.msg}"))
+    }
+}
+
+pub fn strip_bom(text: str) -> str {
+    let bom = "\u{FEFF}"
     if text.starts_with(bom) {
         return text.slice(bom.len, text.len)
     }
     return text
+}
+
+pub fn parse_json_object_array(raw_array: str, field_name: str) -> Result<[str], schema.HelpFormatError> {
+    let raw = strip_bom(raw_array)
+    let cs = raw.chars()
+    let offsets = build_byte_offsets(cs)
+    let start = skip_ws(cs, 0)
+    if start >= cs.len {
+        return Err(schema.json_syntax_error("empty JSON array for '{field_name}'"))
+    }
+    let end = scan_value_end(cs, start)?
+    let trailing = skip_ws(cs, end)
+    if trailing != cs.len {
+        return Err(syntax_err_at(cs, trailing, "unexpected trailing content after array '{field_name}'"))
+    }
+    return split_object_array(raw, cs, offsets, start, end, field_name)
+}
+
+pub fn parse_json_object_fields(raw_text: str, object_label: str) -> Result<[JsonField], schema.HelpFormatError> {
+    let raw = strip_bom(raw_text)
+    let cs = raw.chars()
+    let offsets = build_byte_offsets(cs)
+    let root_start = skip_ws(cs, 0)
+    if root_start >= cs.len {
+        return Err(schema.json_syntax_error("empty JSON input for {object_label}"))
+    }
+    if cs[root_start] != "{{" {
+        return Err(syntax_err_at(cs, root_start, "{object_label} must be a JSON object"))
+    }
+
+    let mut seen_keys: [str] = []
+    let mut fields: [JsonField] = []
+    let mut i = skip_ws(cs, root_start + 1)
+    let mut closed = false
+    if i < cs.len and cs[i] == "}}" {
+        i += 1
+        closed = true
+    }
+
+    while not closed and i < cs.len {
+        if cs[i] != "\"" {
+            return Err(syntax_err_at(cs, i, "expected quoted field name in {object_label}"))
+        }
+        let key_end = scan_string_end(cs, i)?
+        let key_slice = raw.slice(offsets[i], offsets[key_end])
+        let key = decode_json_string(key_slice, "<key>")?
+        if seen_keys.contains(key) {
+            return Err(syntax_err_at(cs, i, "duplicate field '{key}' in {object_label}"))
+        }
+        seen_keys.push(key)
+
+        i = skip_ws(cs, key_end)
+        if i >= cs.len or cs[i] != ":" {
+            return Err(syntax_err_at(cs, i, "expected ':' after field '{key}' in {object_label}"))
+        }
+        i = skip_ws(cs, i + 1)
+        let val_start = i
+        let val_end = scan_value_end(cs, val_start)?
+        fields.push(JsonField {
+            key: key,
+            value: raw.slice(offsets[val_start], offsets[val_end])
+        })
+
+        i = skip_ws(cs, val_end)
+        if i < cs.len and cs[i] == "," {
+            i = skip_ws(cs, i + 1)
+            if i >= cs.len or cs[i] == "}}" {
+                return Err(syntax_err_at(cs, i, "trailing comma in {object_label}"))
+            }
+        } else if i < cs.len and cs[i] == "}}" {
+            i += 1
+            closed = true
+        } else {
+            return Err(syntax_err_at(cs, i, "expected ',' or '}}' in {object_label}"))
+        }
+    }
+
+    if not closed {
+        return Err(syntax_err_at(cs, i, "unterminated JSON object in {object_label}"))
+    }
+    let trailing = skip_ws(cs, i)
+    if trailing != cs.len {
+        return Err(syntax_err_at(cs, trailing, "unexpected trailing content after {object_label}"))
+    }
+    return Ok(fields)
+}
+
+fn decode_str_field(slice: str, field_name: str) -> Result<str, schema.HelpFormatError> {
+    return decode_json_string(slice, field_name)
+}
+
+fn decode_int_field(slice: str, field_name: str) -> Result<i64, schema.HelpFormatError> {
+    return decode_json_int(slice, field_name)
+}
+
+fn strip_utf8_bom(text: str) -> str {
+    return strip_bom(text)
 }
 
 // ---------- Public .avhc JSON Encode / Decode & File I/O API ----------
