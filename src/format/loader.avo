@@ -1,0 +1,813 @@
+// AHF v1 (.avhc) file loader, saver, JSON codec, and referential integrity validator.
+use format.schema as schema
+use std.fs
+use std.json
+use std.path
+
+// Internal DTOs without construction invariants so untrusted external JSON
+// with negative order/level values returns a clean Err(HelpFormatError)
+// instead of triggering a runtime E3014 contract trap.
+struct RawTocNode {
+    id: str
+    parent_id: str
+    order: i64
+    title: str
+    topic_id: str
+    default_expanded: bool
+}
+
+struct RawBlock {
+    topic_id: str
+    order: i64
+    kind: str
+    level: i64
+    anchor: str
+    lang: str
+    title: str
+    body: str
+    rows: [str]
+}
+
+fn has_whitespace_or_slash(text: str) -> bool {
+    for ch in text.chars() {
+        if ch == " " or ch == "\t" or ch == "\n" or ch == "\r" or ch == "/" or ch == "\\" {
+            return true
+        }
+    }
+    return false
+}
+
+fn find_parent_id(nodes: [schema.TocNodeRecord], target_id: str) -> str? {
+    for node in nodes {
+        if node.id == target_id {
+            return Some(node.parent_id)
+        }
+    }
+    return none
+}
+
+// ---------- Referential & structural integrity validation ----------
+pub fn validate_book(book: schema.HelpBookFile) -> Result<(), schema.HelpFormatError> {
+    if book.format != schema.FORMAT_ID {
+        return Err(schema.unsupported_format_error("expected format '{schema.FORMAT_ID}', found '{book.format}'"))
+    }
+    if book.format_version != schema.FORMAT_VERSION {
+        return Err(schema.unsupported_format_error("unsupported format_version {book.format_version} (expected {schema.FORMAT_VERSION})"))
+    }
+    if book.book_id.trim().is_empty() {
+        return Err(schema.invalid_metadata_error("book_id must not be empty"))
+    }
+    if has_whitespace_or_slash(book.book_id) {
+        return Err(schema.invalid_metadata_error("book_id '{book.book_id}' must not contain whitespace or path separators"))
+    }
+    if book.title.trim().is_empty() {
+        return Err(schema.invalid_metadata_error("book title must not be empty"))
+    }
+    if book.version.trim().is_empty() {
+        return Err(schema.invalid_metadata_error("book version must not be empty"))
+    }
+    if not schema.is_valid_category(book.category) {
+        return Err(schema.invalid_metadata_error("invalid book category '{book.category}'"))
+    }
+    // 1. Validate topics and collect unique topic IDs.
+    let mut topic_ids: [str] = []
+    for topic in book.topics {
+        if topic.id.trim().is_empty() {
+            return Err(schema.invalid_metadata_error("topic id must not be empty"))
+        }
+        if topic.title.trim().is_empty() {
+            return Err(schema.invalid_metadata_error("topic '{topic.id}' title must not be empty"))
+        }
+        if topic_ids.contains(topic.id) {
+            return Err(schema.duplicate_id_error("duplicate topic id '{topic.id}'"))
+        }
+        topic_ids.push(topic.id)
+    }
+
+    for topic in book.topics {
+        if not topic.prev_topic_id.is_empty() {
+            if topic.prev_topic_id == topic.id {
+                return Err(schema.invalid_metadata_error("topic '{topic.id}' prev_topic_id cannot reference itself"))
+            }
+            if not topic_ids.contains(topic.prev_topic_id) {
+                return Err(schema.broken_reference_error("topic '{topic.id}' references missing prev_topic_id '{topic.prev_topic_id}'"))
+            }
+        }
+        if not topic.next_topic_id.is_empty() {
+            if topic.next_topic_id == topic.id {
+                return Err(schema.invalid_metadata_error("topic '{topic.id}' next_topic_id cannot reference itself"))
+            }
+            if not topic_ids.contains(topic.next_topic_id) {
+                return Err(schema.broken_reference_error("topic '{topic.id}' references missing next_topic_id '{topic.next_topic_id}'"))
+            }
+        }
+    }
+    // 2. Validate TOC nodes, parent references, topic links, and acyclic tree structure.
+    let mut toc_ids: [str] = []
+    for node in book.toc_nodes {
+        if node.id.trim().is_empty() {
+            return Err(schema.invalid_metadata_error("toc_node id must not be empty"))
+        }
+        if node.title.trim().is_empty() {
+            return Err(schema.invalid_metadata_error("toc_node '{node.id}' title must not be empty"))
+        }
+        if toc_ids.contains(node.id) {
+            return Err(schema.duplicate_id_error("duplicate toc_node id '{node.id}'"))
+        }
+        toc_ids.push(node.id)
+    }
+
+    for node in book.toc_nodes {
+        if not node.parent_id.is_empty() and not toc_ids.contains(node.parent_id) {
+            return Err(schema.broken_reference_error("toc_node '{node.id}' references missing parent_id '{node.parent_id}'"))
+        }
+        if not node.topic_id.is_empty() and not topic_ids.contains(node.topic_id) {
+            return Err(schema.broken_reference_error("toc_node '{node.id}' references missing topic_id '{node.topic_id}'"))
+        }
+
+        let mut visited: [str] = [node.id]
+        let mut current_parent = node.parent_id
+        while not current_parent.is_empty() {
+            if visited.contains(current_parent) {
+                return Err(schema.cyclic_toc_error("cycle detected in toc_nodes involving '{node.id}' and '{current_parent}'"))
+            }
+            visited.push(current_parent)
+            match find_parent_id(book.toc_nodes, current_parent) {
+                Some(next_parent) => {
+                    current_parent = next_parent
+                }
+                none => {
+                    return Err(schema.broken_reference_error("toc_node '{node.id}' ancestor '{current_parent}' does not exist"))
+                }
+            }
+        }
+    }
+    // 3. Validate content blocks and collect per-topic anchors.
+    let mut topic_anchors: [str] = []
+    for blk in book.blocks {
+        if not topic_ids.contains(blk.topic_id) {
+            return Err(schema.broken_reference_error("block at order {blk.order} references missing topic_id '{blk.topic_id}'"))
+        }
+        if not schema.is_valid_block_kind(blk.kind) {
+            return Err(schema.invalid_metadata_error("block in topic '{blk.topic_id}' has unsupported kind '{blk.kind}'"))
+        }
+        if blk.kind == schema.BLOCK_HEADING {
+            if blk.level < 1 or blk.level > 3 {
+                return Err(schema.invalid_metadata_error("heading block in topic '{blk.topic_id}' has invalid level {blk.level} (expected 1..3)"))
+            }
+            if blk.title.trim().is_empty() {
+                return Err(schema.invalid_metadata_error("heading block in topic '{blk.topic_id}' must have a non-empty title"))
+            }
+        }
+        if not blk.anchor.is_empty() {
+            let anchor_key = "{blk.topic_id}#{blk.anchor}"
+            if topic_anchors.contains(anchor_key) {
+                return Err(schema.duplicate_id_error("duplicate block anchor '{blk.anchor}' in topic '{blk.topic_id}'"))
+            }
+            topic_anchors.push(anchor_key)
+        }
+    }
+    // 4. Validate symbol index records and their target topic/anchor references.
+    for sym in book.symbols {
+        if sym.name.trim().is_empty() {
+            return Err(schema.invalid_metadata_error("symbol name must not be empty"))
+        }
+        if sym.qualified_name.trim().is_empty() {
+            return Err(schema.invalid_metadata_error("symbol '{sym.name}' qualified_name must not be empty"))
+        }
+        if not schema.is_valid_symbol_kind(sym.kind) {
+            return Err(schema.invalid_metadata_error("symbol '{sym.qualified_name}' has invalid kind '{sym.kind}'"))
+        }
+        if not topic_ids.contains(sym.topic_id) {
+            return Err(schema.broken_reference_error("symbol '{sym.qualified_name}' references missing topic_id '{sym.topic_id}'"))
+        }
+        if not sym.anchor.is_empty() {
+            let target_key = "{sym.topic_id}#{sym.anchor}"
+            if not topic_anchors.contains(target_key) {
+                return Err(schema.broken_reference_error("symbol '{sym.qualified_name}' references missing anchor '{sym.anchor}' in topic '{sym.topic_id}'"))
+            }
+        }
+    }
+
+    return Ok(())
+}
+
+// ---------- Structural JSON scanner helpers ----------
+fn is_json_ws(ch: str) -> bool {
+    return ch == " " or ch == "\t" or ch == "\n" or ch == "\r"
+}
+
+fn skip_ws(cs: [str], start: i64) -> i64 {
+    let mut i = start
+    while i < cs.len and is_json_ws(cs[i]) {
+        i += 1
+    }
+    return i
+}
+
+fn build_byte_offsets(cs: [str]) -> [i64] {
+    let mut offsets: [i64] = [0]
+    let mut pos = 0
+    for ch in cs {
+        pos += ch.len
+        offsets.push(pos)
+    }
+    return offsets
+}
+
+fn line_col_at(cs: [str], target_idx: i64) -> (i64, i64) {
+    let mut line = 1
+    let mut col = 1
+    let limit = target_idx.clamp(0, cs.len)
+    let mut i = 0
+    while i < limit {
+        if cs[i] == "\n" {
+            line += 1
+            col = 1
+        } else {
+            col += 1
+        }
+        i += 1
+    }
+    return (line, col)
+}
+
+fn syntax_err_at(cs: [str], idx: i64, detail: str) -> schema.HelpFormatError {
+    let (line, col) = line_col_at(cs, idx)
+    return schema.json_syntax_error("line {line}, column {col}: {detail}")
+}
+
+fn scan_string_end(cs: [str], start: i64) -> Result<i64, schema.HelpFormatError> {
+    if start >= cs.len or cs[start] != "\"" {
+        return Err(syntax_err_at(cs, start, "expected '\"' to start JSON string"))
+    }
+    let mut i = start + 1
+    while i < cs.len {
+        let ch = cs[i]
+        if ch == "\"" {
+            return Ok(i + 1)
+        }
+        if ch == "\\" {
+            i += 1
+            if i >= cs.len {
+                return Err(syntax_err_at(cs, i, "unterminated escape sequence in JSON string"))
+            }
+            i += 1
+        } else if ch == "\n" or ch == "\r" {
+            return Err(syntax_err_at(cs, i, "unescaped newline inside JSON string"))
+        } else {
+            i += 1
+        }
+    }
+    return Err(syntax_err_at(cs, start, "unterminated JSON string"))
+}
+
+fn is_token_delimiter(ch: str) -> bool {
+    return is_json_ws(ch) or ch == "," or ch == "}}" or ch == "]" or ch == ":" or ch == "\"" or ch == "{{" or ch == "["
+}
+
+fn scan_value_end(cs: [str], start: i64) -> Result<i64, schema.HelpFormatError> {
+    if start >= cs.len {
+        return Err(syntax_err_at(cs, start, "unexpected end of input while expecting JSON value"))
+    }
+    let first = cs[start]
+    if first == "\"" {
+        return scan_string_end(cs, start)
+    }
+    if first == "{{" or first == "[" {
+        let mut stack: [str] = []
+        if first == "{{" {
+            stack.push("}}")
+        } else {
+            stack.push("]")
+        }
+        let mut i = start + 1
+        while not stack.is_empty() and i < cs.len {
+            let ch = cs[i]
+            if ch == "\"" {
+                i = scan_string_end(cs, i)?
+            } else if ch == "{{" {
+                stack.push("}}")
+                i += 1
+            } else if ch == "[" {
+                stack.push("]")
+                i += 1
+            } else if ch == "}}" or ch == "]" {
+                let expected = stack[stack.len - 1]
+                if ch != expected {
+                    return Err(syntax_err_at(cs, i, "mismatched closing '{ch}', expected '{expected}'"))
+                }
+                stack = stack.slice(0, stack.len - 1)
+                i += 1
+                if stack.is_empty() {
+                    return Ok(i)
+                }
+            } else {
+                i += 1
+            }
+        }
+        return Err(syntax_err_at(cs, start, "unclosed JSON container starting with '{first}'"))
+    }
+
+    let mut i = start
+    while i < cs.len and not is_token_delimiter(cs[i]) {
+        i += 1
+    }
+    if i == start {
+        return Err(syntax_err_at(cs, start, "unexpected token '{cs[start]}'"))
+    }
+    return Ok(i)
+}
+
+fn split_object_array(raw: str, cs: [str], offsets: [i64], arr_start: i64, arr_end: i64, field_name: str) -> Result<[str], schema.HelpFormatError> {
+    if arr_start >= arr_end or cs[arr_start] != "[" {
+        return Err(syntax_err_at(cs, arr_start, "field '{field_name}' must be a JSON array"))
+    }
+    let mut items: [str] = []
+    let mut i = skip_ws(cs, arr_start + 1)
+    if i < arr_end and cs[i] == "]" {
+        if i + 1 != arr_end {
+            return Err(syntax_err_at(cs, i + 1, "unexpected trailing content in array '{field_name}'"))
+        }
+        return Ok(items)
+    }
+
+    while i < arr_end {
+        if cs[i] != "{{" {
+            return Err(syntax_err_at(cs, i, "elements of '{field_name}' must be JSON objects"))
+        }
+        let elem_end = scan_value_end(cs, i)?
+        items.push(raw.slice(offsets[i], offsets[elem_end]))
+        i = skip_ws(cs, elem_end)
+        if i < arr_end and cs[i] == "," {
+            i = skip_ws(cs, i + 1)
+            if i >= arr_end or cs[i] == "]" {
+                return Err(syntax_err_at(cs, i, "trailing comma in array '{field_name}'"))
+            }
+        } else if i < arr_end and cs[i] == "]" {
+            if i + 1 != arr_end {
+                return Err(syntax_err_at(cs, i + 1, "unexpected content after closing ']' in '{field_name}'"))
+            }
+            return Ok(items)
+        } else {
+            return Err(syntax_err_at(cs, i, "expected ',' or ']' in array '{field_name}'"))
+        }
+    }
+    return Err(syntax_err_at(cs, arr_start, "unterminated array '{field_name}'"))
+}
+
+fn decode_str_field(slice: str, field_name: str) -> Result<str, schema.HelpFormatError> {
+    match json.decode<str>(slice) {
+        Ok(v) => return Ok(v)
+        Err(e) => return Err(schema.json_syntax_error("invalid string for '{field_name}': {e.msg}"))
+    }
+}
+
+fn decode_int_field(slice: str, field_name: str) -> Result<i64, schema.HelpFormatError> {
+    match json.decode<i64>(slice) {
+        Ok(v) => return Ok(v)
+        Err(e) => return Err(schema.json_syntax_error("invalid integer for '{field_name}': {e.msg}"))
+    }
+}
+
+fn strip_utf8_bom(text: str) -> str {
+    let bom = "﻿"
+    if text.starts_with(bom) {
+        return text.slice(bom.len, text.len)
+    }
+    return text
+}
+
+// ---------- Public .avhc JSON Encode / Decode & File I/O API ----------
+pub fn encode_book(book: schema.HelpBookFile) -> Result<str, schema.HelpFormatError> {
+    validate_book(book)?
+
+    let mut toc_parts: [str] = []
+    for node in book.toc_nodes {
+        toc_parts.push("    " + json.encode(node))
+    }
+
+    let mut topic_parts: [str] = []
+    for topic in book.topics {
+        topic_parts.push("    " + json.encode(topic))
+    }
+
+    let mut block_parts: [str] = []
+    for blk in book.blocks {
+        block_parts.push("    " + json.encode(blk))
+    }
+
+    let mut symbol_parts: [str] = []
+    for sym in book.symbols {
+        symbol_parts.push("    " + json.encode(sym))
+    }
+
+    let toc_section = if toc_parts.is_empty() {
+        "[]"
+    } else {
+        "[\n" + toc_parts.join(",\n") + "\n  ]"
+    }
+    let topic_section = if topic_parts.is_empty() {
+        "[]"
+    } else {
+        "[\n" + topic_parts.join(",\n") + "\n  ]"
+    }
+    let block_section = if block_parts.is_empty() {
+        "[]"
+    } else {
+        "[\n" + block_parts.join(",\n") + "\n  ]"
+    }
+    let symbol_section = if symbol_parts.is_empty() {
+        "[]"
+    } else {
+        "[\n" + symbol_parts.join(",\n") + "\n  ]"
+    }
+
+    let mut lines: [str] = []
+    lines.push("{{")
+    lines.push("  \"format\": " + json.encode(book.format) + ",")
+    lines.push("  \"format_version\": " + json.encode(book.format_version) + ",")
+    lines.push("  \"book_id\": " + json.encode(book.book_id) + ",")
+    lines.push("  \"title\": " + json.encode(book.title) + ",")
+    lines.push("  \"version\": " + json.encode(book.version) + ",")
+    lines.push("  \"category\": " + json.encode(book.category) + ",")
+    lines.push("  \"mount_order\": " + json.encode(book.mount_order) + ",")
+    lines.push("  \"description\": " + json.encode(book.description) + ",")
+    lines.push("  \"license\": " + json.encode(book.license) + ",")
+    lines.push("  \"toc_nodes\": " + toc_section + ",")
+    lines.push("  \"topics\": " + topic_section + ",")
+    lines.push("  \"blocks\": " + block_section + ",")
+    lines.push("  \"symbols\": " + symbol_section)
+    lines.push("}}\n")
+    return Ok(lines.join("\n"))
+}
+
+pub fn decode_book(raw_text: str) -> Result<schema.HelpBookFile, schema.HelpFormatError> {
+    let raw = strip_utf8_bom(raw_text)
+    let cs = raw.chars()
+    let offsets = build_byte_offsets(cs)
+
+    let root_start = skip_ws(cs, 0)
+    if root_start >= cs.len {
+        return Err(schema.json_syntax_error("empty .avhc input"))
+    }
+    if cs[root_start] != "{{" {
+        return Err(syntax_err_at(cs, root_start, "root of .avhc file must be a JSON object"))
+    }
+
+    let mut seen_fields: [str] = []
+    let mut format_val = ""
+    let mut format_version_val = 0
+    let mut book_id_val = ""
+    let mut title_val = ""
+    let mut version_val = ""
+    let mut category_val = ""
+    let mut mount_order_val = 0
+    let mut description_val = ""
+    let mut license_val = ""
+    let mut toc_nodes_val: [schema.TocNodeRecord] = []
+    let mut topics_val: [schema.TopicRecord] = []
+    let mut blocks_val: [schema.BlockRecord] = []
+    let mut symbols_val: [schema.SymbolRecord] = []
+
+    let mut i = skip_ws(cs, root_start + 1)
+    let mut closed = false
+    if i < cs.len and cs[i] == "}}" {
+        i += 1
+        closed = true
+    }
+
+    while not closed and i < cs.len {
+        if cs[i] != "\"" {
+            return Err(syntax_err_at(cs, i, "expected quoted field name in root object"))
+        }
+        let key_end = scan_string_end(cs, i)?
+        let key_slice = raw.slice(offsets[i], offsets[key_end])
+        let key = decode_str_field(key_slice, "<key>")?
+
+        if seen_fields.contains(key) {
+            return Err(syntax_err_at(cs, i, "duplicate field '{key}' in root object"))
+        }
+        seen_fields.push(key)
+
+        i = skip_ws(cs, key_end)
+        if i >= cs.len or cs[i] != ":" {
+            return Err(syntax_err_at(cs, i, "expected ':' after field '{key}'"))
+        }
+        i = skip_ws(cs, i + 1)
+        let val_start = i
+        let val_end = scan_value_end(cs, val_start)?
+        let val_slice = raw.slice(offsets[val_start], offsets[val_end])
+
+        if key == "format" {
+            format_val = decode_str_field(val_slice, "format")?
+        } else if key == "format_version" {
+            format_version_val = decode_int_field(val_slice, "format_version")?
+        } else if key == "book_id" {
+            book_id_val = decode_str_field(val_slice, "book_id")?
+        } else if key == "title" {
+            title_val = decode_str_field(val_slice, "title")?
+        } else if key == "version" {
+            version_val = decode_str_field(val_slice, "version")?
+        } else if key == "category" {
+            category_val = decode_str_field(val_slice, "category")?
+        } else if key == "mount_order" {
+            mount_order_val = decode_int_field(val_slice, "mount_order")?
+        } else if key == "description" {
+            description_val = decode_str_field(val_slice, "description")?
+        } else if key == "license" {
+            license_val = decode_str_field(val_slice, "license")?
+        } else if key == "toc_nodes" {
+            let elem_slices = split_object_array(raw, cs, offsets, val_start, val_end, "toc_nodes")?
+            let mut idx = 0
+            for elem in elem_slices {
+                let raw_node = match json.decode<RawTocNode>(elem) {
+                    Ok(v) => v
+                    Err(e) => return Err(schema.json_syntax_error("invalid toc_nodes[{idx}]: {e.msg}"))
+                }
+                if raw_node.order < 0 {
+                    return Err(schema.invalid_metadata_error("toc_nodes[{idx}] ('{raw_node.id}') has negative order {raw_node.order}"))
+                }
+                toc_nodes_val.push(schema.TocNodeRecord { id: raw_node.id, parent_id: raw_node.parent_id, order: raw_node.order, title: raw_node.title, topic_id: raw_node.topic_id, default_expanded: raw_node.default_expanded })
+                idx += 1
+            }
+        } else if key == "topics" {
+            let elem_slices = split_object_array(raw, cs, offsets, val_start, val_end, "topics")?
+            let mut idx = 0
+            for elem in elem_slices {
+                let topic = match json.decode<schema.TopicRecord>(elem) {
+                    Ok(v) => v
+                    Err(e) => return Err(schema.json_syntax_error("invalid topics[{idx}]: {e.msg}"))
+                }
+                topics_val.push(topic)
+                idx += 1
+            }
+        } else if key == "blocks" {
+            let elem_slices = split_object_array(raw, cs, offsets, val_start, val_end, "blocks")?
+            let mut idx = 0
+            for elem in elem_slices {
+                let raw_blk = match json.decode<RawBlock>(elem) {
+                    Ok(v) => v
+                    Err(e) => return Err(schema.json_syntax_error("invalid blocks[{idx}]: {e.msg}"))
+                }
+                if raw_blk.order < 0 {
+                    return Err(schema.invalid_metadata_error("blocks[{idx}] in topic '{raw_blk.topic_id}' has negative order {raw_blk.order}"))
+                }
+                if raw_blk.level < 0 {
+                    return Err(schema.invalid_metadata_error("blocks[{idx}] in topic '{raw_blk.topic_id}' has negative level {raw_blk.level}"))
+                }
+                blocks_val.push(schema.BlockRecord { topic_id: raw_blk.topic_id, order: raw_blk.order, kind: raw_blk.kind, level: raw_blk.level, anchor: raw_blk.anchor, lang: raw_blk.lang, title: raw_blk.title, body: raw_blk.body, rows: raw_blk.rows })
+                idx += 1
+            }
+        } else if key == "symbols" {
+            let elem_slices = split_object_array(raw, cs, offsets, val_start, val_end, "symbols")?
+            let mut idx = 0
+            for elem in elem_slices {
+                let sym = match json.decode<schema.SymbolRecord>(elem) {
+                    Ok(v) => v
+                    Err(e) => return Err(schema.json_syntax_error("invalid symbols[{idx}]: {e.msg}"))
+                }
+                symbols_val.push(sym)
+                idx += 1
+            }
+        } else {
+            return Err(syntax_err_at(cs, i, "unknown field '{key}' in .avhc root object"))
+        }
+
+        i = skip_ws(cs, val_end)
+        if i < cs.len and cs[i] == "," {
+            i = skip_ws(cs, i + 1)
+            if i >= cs.len or cs[i] == "}}" {
+                return Err(syntax_err_at(cs, i, "trailing comma in root object"))
+            }
+        } else if i < cs.len and cs[i] == "}}" {
+            i += 1
+            closed = true
+        } else {
+            return Err(syntax_err_at(cs, i, "expected ',' or '}}' in root object"))
+        }
+    }
+
+    if not closed {
+        return Err(syntax_err_at(cs, i, "unterminated root JSON object"))
+    }
+    let trailing = skip_ws(cs, i)
+    if trailing != cs.len {
+        return Err(syntax_err_at(cs, trailing, "unexpected trailing content after root JSON object"))
+    }
+
+    let required_fields = ["format", "format_version", "book_id", "title", "version", "category", "mount_order", "description", "license", "toc_nodes", "topics", "blocks", "symbols"]
+    for req in required_fields {
+        if not seen_fields.contains(req) {
+            return Err(schema.json_syntax_error("missing required field '{req}' in .avhc root object"))
+        }
+    }
+    // Check format & version before constructing HelpBookFile so format_version <= 0
+    // never triggers HelpBookFile's construction invariant trap.
+    if format_val != schema.FORMAT_ID {
+        return Err(schema.unsupported_format_error("expected format '{schema.FORMAT_ID}', found '{format_val}'"))
+    }
+    if format_version_val != schema.FORMAT_VERSION {
+        return Err(schema.unsupported_format_error("unsupported format_version {format_version_val} (expected {schema.FORMAT_VERSION})"))
+    }
+
+    let book = schema.HelpBookFile { format: format_val, format_version: format_version_val, book_id: book_id_val, title: title_val, version: version_val, category: category_val, mount_order: mount_order_val, description: description_val, license: license_val, toc_nodes: toc_nodes_val, topics: topics_val, blocks: blocks_val, symbols: symbols_val }
+    validate_book(book)?
+    return Ok(book)
+}
+
+pub fn save_book(file_path: str, book: schema.HelpBookFile) -> Result<(), schema.HelpFormatError> {
+    let encoded = encode_book(book)?
+    match path.parent(file_path) {
+        Some(dir) => {
+            if not dir.is_empty() and not fs.exists(dir) {
+                fs.create_dir(dir).map_err(|e| schema.io_error("failed to create directory '{dir}': {e}"))?
+            }
+        }
+        none => {}
+    }
+    fs.write_text(file_path, encoded).map_err(|e| schema.io_error("failed to write .avhc file '{file_path}': {e}"))?
+    return Ok(())
+}
+
+pub fn load_book(file_path: str) -> Result<schema.HelpBookFile, schema.HelpFormatError> {
+    let raw = fs.read_text(file_path).map_err(|e| schema.io_error("failed to read .avhc file '{file_path}': {e}"))?
+    return decode_book(raw)
+}
+
+// ---------- Inline unit tests for AHF v1 (.avhc) loader & validator ----------
+fn sample_valid_book() -> schema.HelpBookFile {
+    let toc = [schema.TocNodeRecord { id: "part-io", parent_id: "", order: 0, title: "파일 및 입출력", topic_id: "", default_expanded: true }, schema.TocNodeRecord { id: "node-fs", parent_id: "part-io", order: 0, title: "std.fs — 파일 시스템", topic_id: "std.fs", default_expanded: true }, schema.TocNodeRecord { id: "node-path", parent_id: "part-io", order: 1, title: "std.path — 경로 유틸리티", topic_id: "std.path", default_expanded: false }]
+    let topics = [schema.TopicRecord { id: "std.fs", number: "std.fs", title: "파일 시스템 (std.fs)", summary: "네이티브 및 WASI 파일 읽기·쓰기 API", tags: ["fs", "file", "io"], prev_topic_id: "", next_topic_id: "std.path" }, schema.TopicRecord { id: "std.path", number: "std.path", title: "경로 조작 (std.path)", summary: "OS 독립적인 슬래시('/') 경로 처리 API", tags: ["path", "slash"], prev_topic_id: "std.fs", next_topic_id: "" }]
+    let blocks = [schema.BlockRecord { topic_id: "std.fs", order: 0, kind: schema.BLOCK_HEADING, level: 1, anchor: "overview", title: "개요", body: "" }, schema.BlockRecord { topic_id: "std.fs", order: 1, kind: schema.BLOCK_PARAGRAPH, body: "문자열 이스케이프 테스트: \"따옴표\", \\역슬래시\\, {{중괄호}} 및 한글 UTF-8." }, schema.BlockRecord { topic_id: "std.fs", order: 2, kind: schema.BLOCK_SIGNATURE, anchor: "read_text", lang: "avocet", title: "std.fs.read_text", body: "pub fn read_text(path: str) -> Result<str, str>", rows: ["requires not path.is_empty()"] }, schema.BlockRecord { topic_id: "std.fs", order: 3, kind: schema.BLOCK_CODE, lang: "avocet", title: "예제", body: "let txt = std.fs.read_text(\"a.txt\")?\nprintln(txt)" }, schema.BlockRecord { topic_id: "std.fs", order: 4, kind: schema.BLOCK_LIST, lang: "bullet", rows: ["NotFound: 파일 없음", "PermissionDenied: 권한 부족"] }, schema.BlockRecord { topic_id: "std.fs", order: 5, kind: schema.BLOCK_TABLE, title: "함수 비교", rows: ["함수\t덮어쓰기", "write_text\t허용", "write_new\t금지(AlreadyExists)"] }, schema.BlockRecord { topic_id: "std.fs", order: 6, kind: schema.BLOCK_CALLOUT, lang: "tip", title: "안전한 생성", body: "덮어쓰기 방지가 필요하면 write_new를 사용하세요." }, schema.BlockRecord { topic_id: "std.fs", order: 7, kind: schema.BLOCK_ANTIPATTERN, rows: ["std::fs::read_text(p);\tstd.fs.read_text(p)\t'::' 및 ';' 사용 금지"] }, schema.BlockRecord { topic_id: "std.fs", order: 8, kind: schema.BLOCK_CROSSLINK, rows: ["경로 조작 (std.path)\tavhelp://avocet-stdlib/std.path#overview"] }, schema.BlockRecord { topic_id: "std.path", order: 0, kind: schema.BLOCK_HEADING, level: 2, anchor: "overview", title: "경로 개요" }]
+    // Same anchor name 'overview' in a different topic is valid!
+    let symbols = [schema.SymbolRecord { name: "read_text", qualified_name: "std.fs.read_text", kind: schema.SYMBOL_FN, signature: "pub fn read_text(path: str) -> Result<str, str>", topic_id: "std.fs", anchor: "read_text" }]
+    return schema.HelpBookFile { book_id: "avocet-stdlib", title: "Avocet 표준 라이브러리 레퍼런스", version: "0.4.14", category: schema.CATEGORY_STDLIB, mount_order: 20, description: "18개 표준 모듈 API 매뉴얼", license: "Apache-2.0", toc_nodes: toc, topics: topics, blocks: blocks, symbols: symbols }
+}
+
+fn is_err_kind(res: Result<schema.HelpBookFile, schema.HelpFormatError>, expected: schema.HelpFormatErrorKind) -> bool {
+    match res {
+        Ok(_) => return false
+        Err(err) => {
+            return schema.error_kind_label(err.kind) == schema.error_kind_label(expected)
+        }
+    }
+}
+
+fn is_unit_err_kind(res: Result<(), schema.HelpFormatError>, expected: schema.HelpFormatErrorKind) -> bool {
+    match res {
+        Ok(_) => return false
+        Err(err) => {
+            return schema.error_kind_label(err.kind) == schema.error_kind_label(expected)
+        }
+    }
+}
+
+test "avhc encode and decode round-trip preserves all 9 block kinds and UTF-8" {
+    let original = sample_valid_book()
+    let raw = match encode_book(original) {
+        Ok(s) => s
+        Err(_) => ""
+    }
+    assert not raw.is_empty()
+    // Also verify leading UTF-8 BOM tolerance on decode.
+    let decoded = match decode_book("﻿" + raw) {
+        Ok(b) => b
+        Err(_) => {
+            assert false
+            return
+        }
+    }
+
+    assert decoded.format == schema.FORMAT_ID
+    assert decoded.format_version == 1
+    assert decoded.book_id == "avocet-stdlib"
+    assert decoded.title == "Avocet 표준 라이브러리 레퍼런스"
+    assert decoded.mount_order == 20
+    assert decoded.toc_nodes.len == 3
+    assert decoded.toc_nodes[1].parent_id == "part-io"
+    assert decoded.toc_nodes[2].default_expanded == false
+    assert decoded.topics.len == 2
+    assert decoded.topics[0].next_topic_id == "std.path"
+    assert decoded.topics[1].prev_topic_id == "std.fs"
+    assert decoded.blocks.len == 10
+    let p_body = decoded.blocks[1].body
+    assert p_body.contains("{{중괄호}}")
+    assert decoded.blocks[2].anchor == "read_text"
+    assert decoded.blocks[5].rows.len == 3
+    assert decoded.symbols.len == 1
+    assert decoded.symbols[0].qualified_name == "std.fs.read_text"
+}
+
+test "avhc save_book and load_book filesystem round-trip and missing file Io error" {
+    let book = sample_valid_book()
+    let tmp_file = path.join(fs.temp_dir(), "avocet_tutor_test_0_1_1.avhc")
+    if fs.exists(tmp_file) {
+        let _ = fs.remove_file(tmp_file)
+    }
+
+    match save_book(tmp_file, book) {
+        Ok(_) => {}
+        Err(_) => {
+            assert false
+        }
+    }
+    assert fs.is_file(tmp_file)
+
+    match load_book(tmp_file) {
+        Ok(loaded) => {
+            assert loaded.book_id == "avocet-stdlib"
+            assert loaded.blocks.len == 10
+        }
+        Err(_) => {
+            let _ = fs.remove_file(tmp_file)
+            assert false
+        }
+    }
+    let _ = fs.remove_file(tmp_file)
+
+    let missing_path = path.join(fs.temp_dir(), "nonexistent_avocet_help_0_1_1.avhc")
+    assert is_err_kind(load_book(missing_path), schema.HelpFormatErrorKind.Io)
+}
+
+test "avhc decode rejects malformed JSON unsupported versions and negative invariants safely" {
+    assert is_err_kind(decode_book("   "), schema.HelpFormatErrorKind.JsonSyntax)
+    assert is_err_kind(decode_book("[1, 2, 3]"), schema.HelpFormatErrorKind.JsonSyntax)
+    assert is_err_kind(decode_book("{{\"format\": \"avocet-help-v1\",}}"), schema.HelpFormatErrorKind.JsonSyntax)
+    assert is_err_kind(decode_book("{{\"unknown_key\": 1}}"), schema.HelpFormatErrorKind.JsonSyntax)
+    assert is_err_kind(decode_book("{{\"format\": \"avocet-help-v1\"}}"), schema.HelpFormatErrorKind.JsonSyntax)
+    // Wrong format magic or format_version <= 0 must return UnsupportedFormat without E3014 trap!
+    let bad_ver_json = """
+\{
+  "format": "avocet-help-v1",
+  "format_version": 0,
+  "book_id": "pkg",
+  "title": "Pkg",
+  "version": "0.1.0",
+  "category": "package",
+  "mount_order": 0,
+  "description": "",
+  "license": "Apache-2.0",
+  "toc_nodes": [],
+  "topics": [],
+  "blocks": [],
+  "symbols": []
+\}
+"""
+    assert is_err_kind(decode_book(bad_ver_json), schema.HelpFormatErrorKind.UnsupportedFormat)
+
+    let bad_magic_json = bad_ver_json.replace("\"format_version\": 0", "\"format_version\": 1").replace("avocet-help-v1", "chm-v0")
+    assert is_err_kind(decode_book(bad_magic_json), schema.HelpFormatErrorKind.UnsupportedFormat)
+    // Negative toc_node order in untrusted JSON must return InvalidMetadata without E3014 trap!
+    let neg_order_json = """
+\{
+  "format": "avocet-help-v1",
+  "format_version": 1,
+  "book_id": "pkg",
+  "title": "Pkg",
+  "version": "0.1.0",
+  "category": "package",
+  "mount_order": 0,
+  "description": "",
+  "license": "Apache-2.0",
+  "toc_nodes": [
+    \{"default_expanded": true, "id": "n1", "order": -3, "parent_id": "", "title": "Bad", "topic_id": ""\}
+  ],
+  "topics": [],
+  "blocks": [],
+  "symbols": []
+\}
+"""
+    assert is_err_kind(decode_book(neg_order_json), schema.HelpFormatErrorKind.InvalidMetadata)
+}
+
+test "avhc validate_book detects cyclic TOC broken references and duplicate IDs" {
+    // 1. Direct self-cycle (n1 -> n1)
+    let mut self_cycle = sample_valid_book()
+    self_cycle.toc_nodes = [schema.TocNodeRecord { id: "n1", parent_id: "n1", order: 0, title: "Self Loop" }]
+    assert is_unit_err_kind(validate_book(self_cycle), schema.HelpFormatErrorKind.CyclicToc)
+    // 2. Multi-node cycle (n1 -> n2 -> n3 -> n1)
+    let mut multi_cycle = sample_valid_book()
+    multi_cycle.toc_nodes = [schema.TocNodeRecord { id: "n1", parent_id: "n3", order: 0, title: "Node 1" }, schema.TocNodeRecord { id: "n2", parent_id: "n1", order: 1, title: "Node 2" }, schema.TocNodeRecord { id: "n3", parent_id: "n2", order: 2, title: "Node 3" }]
+    assert is_unit_err_kind(validate_book(multi_cycle), schema.HelpFormatErrorKind.CyclicToc)
+    // 3. Missing parent_id in TOC
+    let mut bad_parent = sample_valid_book()
+    bad_parent.toc_nodes = [schema.TocNodeRecord { id: "n1", parent_id: "ghost-parent", order: 0, title: "Orphan" }]
+    assert is_unit_err_kind(validate_book(bad_parent), schema.HelpFormatErrorKind.BrokenReference)
+    // 4. Missing topic_id in TOC node
+    let mut bad_toc_topic = sample_valid_book()
+    bad_toc_topic.toc_nodes = [schema.TocNodeRecord { id: "n1", parent_id: "", order: 0, title: "Broken Link", topic_id: "no.such.topic" }]
+    assert is_unit_err_kind(validate_book(bad_toc_topic), schema.HelpFormatErrorKind.BrokenReference)
+    // 5. Missing anchor in symbol record
+    let mut bad_sym_anchor = sample_valid_book()
+    bad_sym_anchor.symbols = [schema.SymbolRecord { name: "missing_fn", qualified_name: "std.fs.missing_fn", kind: schema.SYMBOL_FN, topic_id: "std.fs", anchor: "nonexistent_anchor" }]
+    assert is_unit_err_kind(validate_book(bad_sym_anchor), schema.HelpFormatErrorKind.BrokenReference)
+    // 6. Duplicate anchor within the same topic
+    let mut dup_anchor = sample_valid_book()
+    dup_anchor.blocks.push(schema.BlockRecord { topic_id: "std.fs", order: 99, kind: schema.BLOCK_HEADING, level: 2, anchor: "overview", title: "중복 앵커" })
+    assert is_unit_err_kind(validate_book(dup_anchor), schema.HelpFormatErrorKind.DuplicateId)
+    // 7. Invalid book_id containing slash (breaks avhelp:// URI resolution)
+    let mut bad_id = sample_valid_book()
+    bad_id.book_id = "bad/book"
+    assert is_unit_err_kind(validate_book(bad_id), schema.HelpFormatErrorKind.InvalidMetadata)
+}

@@ -22,6 +22,8 @@ use avocet_terminal.style as style
 use avocet_terminal.terminal as terminal
 use avocet_terminal.tui.buffer as buffer
 use avocet_terminal.tui.layout as layout
+use format.loader as help_loader
+use format.schema as help_schema
 
 struct ShowcaseState {
     active_tab: i64 = 0

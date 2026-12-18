@@ -1,0 +1,216 @@
+// AHF v1 (Avocet Help Format v1) schema and error definitions for .avhc files.
+pub const FORMAT_ID: str = "avocet-help-v1"
+
+pub const FORMAT_VERSION: i64 = 1
+
+pub const CATEGORY_LANGUAGE: str = "language"
+
+pub const CATEGORY_STDLIB: str = "stdlib"
+
+pub const CATEGORY_TOOLING: str = "tooling"
+
+pub const CATEGORY_PACKAGE: str = "package"
+
+pub const BLOCK_HEADING: str = "heading"
+
+pub const BLOCK_PARAGRAPH: str = "paragraph"
+
+pub const BLOCK_LIST: str = "list"
+
+pub const BLOCK_CODE: str = "code"
+
+pub const BLOCK_SIGNATURE: str = "signature"
+
+pub const BLOCK_TABLE: str = "table"
+
+pub const BLOCK_CALLOUT: str = "callout"
+
+pub const BLOCK_ANTIPATTERN: str = "antipattern"
+
+pub const BLOCK_CROSSLINK: str = "crosslink"
+
+pub const SYMBOL_FN: str = "fn"
+
+pub const SYMBOL_STRUCT: str = "struct"
+
+pub const SYMBOL_ENUM: str = "enum"
+
+pub const SYMBOL_TRAIT: str = "trait"
+
+pub const SYMBOL_CONST: str = "const"
+
+pub const SYMBOL_MODULE: str = "module"
+
+pub const SYMBOL_CLI: str = "cli"
+
+pub const SYMBOL_ERROR: str = "error"
+
+pub struct TocNodeRecord {
+    pub id: str
+    pub parent_id: str = ""
+    pub order: i64 = 0
+    pub title: str
+    pub topic_id: str = ""
+    pub default_expanded: bool = true
+    invariant order >= 0
+}
+
+pub struct TopicRecord {
+    pub id: str
+    pub number: str = ""
+    pub title: str
+    pub summary: str = ""
+    pub tags: [str] = []
+    pub prev_topic_id: str = ""
+    pub next_topic_id: str = ""
+}
+
+pub struct BlockRecord {
+    pub topic_id: str
+    pub order: i64 = 0
+    pub kind: str
+    pub level: i64 = 0
+    pub anchor: str = ""
+    pub lang: str = ""
+    pub title: str = ""
+    pub body: str = ""
+    pub rows: [str] = []
+    invariant order >= 0
+    invariant level >= 0
+}
+
+pub struct SymbolRecord {
+    pub name: str
+    pub qualified_name: str
+    pub kind: str
+    pub signature: str = ""
+    pub topic_id: str
+    pub anchor: str = ""
+}
+
+pub struct HelpBookFile {
+    pub format: str = "avocet-help-v1"
+    pub format_version: i64 = 1
+    pub book_id: str
+    pub title: str
+    pub version: str
+    pub category: str
+    pub mount_order: i64 = 0
+    pub description: str = ""
+    pub license: str = "Apache-2.0"
+    pub toc_nodes: [TocNodeRecord] = []
+    pub topics: [TopicRecord] = []
+    pub blocks: [BlockRecord] = []
+    pub symbols: [SymbolRecord] = []
+    invariant format_version >= 1
+}
+
+pub enum HelpFormatErrorKind {
+    Io
+    JsonSyntax
+    UnsupportedFormat
+    InvalidMetadata
+    DuplicateId
+    BrokenReference
+    CyclicToc
+}
+
+pub struct HelpFormatError {
+    pub kind: HelpFormatErrorKind
+    pub message: str
+}
+
+pub trait Display {
+    fn show(self) -> str
+}
+
+pub fn error_kind_label(kind: HelpFormatErrorKind) -> str {
+    match kind {
+        HelpFormatErrorKind.Io => return "Io"
+        HelpFormatErrorKind.JsonSyntax => return "JsonSyntax"
+        HelpFormatErrorKind.UnsupportedFormat => return "UnsupportedFormat"
+        HelpFormatErrorKind.InvalidMetadata => return "InvalidMetadata"
+        HelpFormatErrorKind.DuplicateId => return "DuplicateId"
+        HelpFormatErrorKind.BrokenReference => return "BrokenReference"
+        HelpFormatErrorKind.CyclicToc => return "CyclicToc"
+    }
+}
+
+impl Display for HelpFormatError {
+    fn show(self) -> str {
+        let tag = error_kind_label(self.kind)
+        return "[{tag}] {self.message}"
+    }
+}
+
+pub fn io_error(message: str) -> HelpFormatError {
+    return HelpFormatError { kind: HelpFormatErrorKind.Io, message: message }
+}
+
+pub fn json_syntax_error(message: str) -> HelpFormatError {
+    return HelpFormatError { kind: HelpFormatErrorKind.JsonSyntax, message: message }
+}
+
+pub fn unsupported_format_error(message: str) -> HelpFormatError {
+    return HelpFormatError { kind: HelpFormatErrorKind.UnsupportedFormat, message: message }
+}
+
+pub fn invalid_metadata_error(message: str) -> HelpFormatError {
+    return HelpFormatError { kind: HelpFormatErrorKind.InvalidMetadata, message: message }
+}
+
+pub fn duplicate_id_error(message: str) -> HelpFormatError {
+    return HelpFormatError { kind: HelpFormatErrorKind.DuplicateId, message: message }
+}
+
+pub fn broken_reference_error(message: str) -> HelpFormatError {
+    return HelpFormatError { kind: HelpFormatErrorKind.BrokenReference, message: message }
+}
+
+pub fn cyclic_toc_error(message: str) -> HelpFormatError {
+    return HelpFormatError { kind: HelpFormatErrorKind.CyclicToc, message: message }
+}
+
+pub fn is_valid_category(category: str) -> bool {
+    return category == CATEGORY_LANGUAGE or category == CATEGORY_STDLIB or category == CATEGORY_TOOLING or category == CATEGORY_PACKAGE
+}
+
+pub fn is_valid_block_kind(kind: str) -> bool {
+    return kind == BLOCK_HEADING or kind == BLOCK_PARAGRAPH or kind == BLOCK_LIST or kind == BLOCK_CODE or kind == BLOCK_SIGNATURE or kind == BLOCK_TABLE or kind == BLOCK_CALLOUT or kind == BLOCK_ANTIPATTERN or kind == BLOCK_CROSSLINK
+}
+
+pub fn is_valid_symbol_kind(kind: str) -> bool {
+    return kind == SYMBOL_FN or kind == SYMBOL_STRUCT or kind == SYMBOL_ENUM or kind == SYMBOL_TRAIT or kind == SYMBOL_CONST or kind == SYMBOL_MODULE or kind == SYMBOL_CLI or kind == SYMBOL_ERROR
+}
+
+test "ahf v1 schema defaults validators and Display error formatting" {
+    let book = HelpBookFile { book_id: "avocet-stdlib", title: "Avocet Standard Library", version: "0.4.14", category: CATEGORY_STDLIB }
+    assert book.format == FORMAT_ID
+    assert book.format_version == FORMAT_VERSION
+    assert book.license == "Apache-2.0"
+    assert book.toc_nodes.is_empty()
+    assert book.topics.is_empty()
+    assert book.blocks.is_empty()
+    assert book.symbols.is_empty()
+
+    assert is_valid_category("language")
+    assert is_valid_category("stdlib")
+    assert is_valid_category("tooling")
+    assert is_valid_category("package")
+    assert not is_valid_category("unknown")
+
+    assert is_valid_block_kind("heading")
+    assert is_valid_block_kind("signature")
+    assert is_valid_block_kind("antipattern")
+    assert is_valid_block_kind("crosslink")
+    assert not is_valid_block_kind("iframe")
+
+    assert is_valid_symbol_kind("fn")
+    assert is_valid_symbol_kind("struct")
+    assert is_valid_symbol_kind("cli")
+    assert is_valid_symbol_kind("error")
+    assert not is_valid_symbol_kind("macro")
+
+    let err = cyclic_toc_error("cycle detected at node 'n1'")
+    assert "{err}" == "[CyclicToc] cycle detected at node 'n1'"
+}

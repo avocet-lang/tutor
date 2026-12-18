@@ -13,7 +13,7 @@ dependencies = []
 
 [[package]]
 name = "avocet-tutor"
-version = "0.0.1"
+version = "0.1.1"
 source = "path:."
-checksum = "sha256:9e6df1baed77f47e6874f1974b4161d3e0b429de5a255ffea943860c7d1e8939"
+checksum = "sha256:cf440af67bd857dd9abc49ca04e5d9fc8e9485f160cb973972984b3f0485165b"
 dependencies = ["avocet-terminal"]
