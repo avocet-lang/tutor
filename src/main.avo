@@ -20,6 +20,7 @@ use terminal.terminal as terminal_core
 use terminal.tui.app as app
 use terminal.tui.buffer as buffer
 use ui.menubar as menubar
+use ui.reader_view as reader_view
 use ui.theme as theme
 use ui.toc_view as toc_view
 
@@ -33,7 +34,7 @@ fn usage() {
     println("  tutor build-all-help            Build authored volumes in ./help-src")
     println("  tutor                         Read volumes in ./help and ~/.avocet/help")
     println("")
-    println("Reader keys: Up/Down or PageUp/PageDown to scroll, Home to return to the beginning, q to quit.")
+    println("Reader keys: Up/Down, j/k, or wheel to scroll; PageUp/PageDown or Ctrl+U/D for pages; g/G or Ctrl+Home/End for document ends; [/] for adjacent topics; Home for TOC; q to quit.")
 }
 
 fn append_block_text(document: str, block: schema.BlockRecord) -> str {
@@ -101,12 +102,63 @@ fn topic_title(mounted: collection.HelpCollection, book_id: str, topic_id: str) 
     return ""
 }
 
-fn max_scroll(total_lines: i64, visible_lines: i64) -> i64 {
-    return (total_lines - visible_lines).max(0)
+fn topic_breadcrumb(mounted: collection.HelpCollection, book_id: str, topic_id: str) -> str {
+    for volume in mounted.volumes {
+        if volume.book.book_id == book_id {
+            let mut parent_title = ""
+            for node in volume.book.toc_nodes {
+                if node.topic_id == topic_id and not node.parent_id.is_empty() {
+                    for parent in volume.book.toc_nodes {
+                        if parent.id == node.parent_id {
+                            parent_title = parent.title
+                        }
+                    }
+                }
+            }
+            let title = topic_title(mounted, book_id, topic_id)
+            if parent_title.is_empty() {
+                return "[{volume.book.title}] > {title}"
+            }
+            return "[{volume.book.title}] > {parent_title} > {title}"
+        }
+    }
+    return topic_title(mounted, book_id, topic_id)
 }
 
-fn clamp_scroll(scroll: i64, maximum: i64) -> i64 {
-    return scroll.max(0).min(maximum)
+fn adjacent_topic(mounted: collection.HelpCollection, book_id: str, topic_id: str, forward: bool) -> str? {
+    for volume in mounted.volumes {
+        if volume.book.book_id == book_id {
+            let mut index: i64 = -1
+            let mut topic_index = 0
+            while topic_index < volume.book.topics.len {
+                if volume.book.topics[topic_index].id == topic_id {
+                    index = topic_index
+                }
+                topic_index += 1
+            }
+            if index < 0 {
+                return none
+            }
+            let current = volume.book.topics[index]
+            let linked_id = if forward {
+                current.next_topic_id
+            } else {
+                current.prev_topic_id
+            }
+            if not linked_id.is_empty() {
+                return Some(linked_id)
+            }
+            let next_index = if forward {
+                index + 1
+            } else {
+                index - 1
+            }
+            if next_index >= 0 and next_index < volume.book.topics.len {
+                return Some(volume.book.topics[next_index].id)
+            }
+        }
+    }
+    return none
 }
 
 fn catalog_for_args(args: [str]) -> Result<(collection.HelpCollection, [str]), schema.HelpFormatError> {
@@ -125,27 +177,38 @@ fn render_reader(state: app_state.AppState, mounted: collection.HelpCollection, 
         toc_view.render(buf, state, mounted, area.width, area.height)
     } else {
         let width: i64 = (area.width - 2).max(0)
-        let title = topic_title(mounted, state.active_book_id, state.active_topic_id)
-        if area.height > 2 {
-            let _ = buffer.write_styled(buf, 1, 2, title, state.theme.title, width)
-        }
+        let breadcrumb = topic_breadcrumb(mounted, state.active_book_id, state.active_topic_id)
         let lines = state.content_lines
-        let mut row = 4
         let visible_lines = (area.height - 5).max(0)
-        let mut index = clamp_scroll(state.scroll, state.content_max_scroll)
+        let total_lines = lines.len
+        let scroll = reader_view.clamp_scroll(state.scroll, total_lines, visible_lines)
+        if area.height > 2 {
+            let _ = buffer.write_styled(buf, 1, 2, breadcrumb, state.theme.title, width)
+            let current_row = if total_lines == 0 {
+                0
+            } else {
+                scroll + 1
+            }
+            let progress = "{reader_view.progress(scroll, total_lines, visible_lines)}% · {current_row}/{total_lines}행"
+            let progress_width = buffer.display_width(progress)
+            let _ = buffer.write_styled(buf, (area.width - progress_width - 2).max(1), 2, progress, state.theme.accent, progress_width)
+        }
+        let mut row = 4
+        let mut index = scroll
         while index < lines.len and row < area.height - 1 {
-            let _ = buffer.write_styled(buf, 2, row, lines[index], state.theme.base, (area.width - 4).max(0))
+            let _ = buffer.write_styled(buf, 2, row, lines[index].text, state.theme.base, (area.width - 4).max(0))
             row += 1
             index += 1
         }
         if visible_lines > 0 and area.width > 0 and not lines.is_empty() {
+            let maximum = (lines.len - visible_lines).max(0)
             let thumb_size = if lines.len <= visible_lines {
                 visible_lines
             } else {
                 (visible_lines * visible_lines / lines.len).max(1)
             }
-            let thumb_top = if state.content_max_scroll > 0 {
-                ((visible_lines - thumb_size) * state.scroll / state.content_max_scroll).max(0)
+            let thumb_top = if maximum > 0 {
+                ((visible_lines - thumb_size) * scroll / maximum).max(0)
             } else {
                 0
             }
@@ -167,7 +230,7 @@ fn render_reader(state: app_state.AppState, mounted: collection.HelpCollection, 
         }
         if area.height > 0 {
             let status = if state.status_message.is_empty() {
-                "Esc/Backspace: 이전 · Home: 전체 목차 · F5: 새로고침"
+                "↑/↓ j/k 휠 스크롤 · PgUp/PgDn 페이지 · [/] 토픽 이동 · Esc 이전 · Home 목차 · F5 새로고침"
             } else {
                 state.status_message
             }
@@ -212,18 +275,30 @@ fn run_reader(initial_catalog: collection.HelpCollection, scanned_dirs: [str], a
                             state.toc_scroll = 0
                         }
                         if state.screen_kind == "reader" {
+                            let old_max = state.content_max_scroll
+                            let old_scroll = state.scroll
                             let wrap_width = (state.viewport_width - 4).max(1)
                             if state.content_wrap_width != wrap_width {
                                 let document = topic_document(mounted, state.active_book_id, state.active_topic_id)
-                                state.content_lines = buffer.wrap_text(document, wrap_width)
+                                state.content_lines = reader_view.layout(document, wrap_width)
                                 state.content_wrap_width = wrap_width
                             }
                             let visible = (state.viewport_height - 5).max(0)
-                            state.content_max_scroll = max_scroll(state.content_lines.len, visible)
-                            state.scroll = clamp_scroll(state.scroll, state.content_max_scroll)
+                            state.content_max_scroll = (state.content_lines.len - visible).max(0)
+                            state.scroll = reader_view.resized_scroll(old_scroll, old_max, state.content_max_scroll)
                         }
                     }
                     _ => {}
+                }
+                if state.screen_kind == "reader" and (state.content_layout_book_id != state.active_book_id or state.content_layout_topic_id != state.active_topic_id) {
+                    let document = topic_document(mounted, state.active_book_id, state.active_topic_id)
+                    state.content_wrap_width = (state.viewport_width - 4).max(1)
+                    state.content_lines = reader_view.layout(document, state.content_wrap_width)
+                    state.content_layout_book_id = state.active_book_id
+                    state.content_layout_topic_id = state.active_topic_id
+                    let visible = (state.viewport_height - 5).max(0)
+                    state.content_max_scroll = (state.content_lines.len - visible).max(0)
+                    state.scroll = reader_view.clamp_scroll(state.scroll, state.content_lines.len, visible)
                 }
                 if state.toc_action == "activate" {
                     match collection.visible_row_at(mounted, state.toc_cursor) {
@@ -246,8 +321,10 @@ fn run_reader(initial_catalog: collection.HelpCollection, scanned_dirs: [str], a
                                 state.scroll = 0
                                 let document = topic_document(mounted, state.active_book_id, state.active_topic_id)
                                 state.content_wrap_width = (state.viewport_width - 4).max(1)
-                                state.content_lines = buffer.wrap_text(document, state.content_wrap_width)
-                                state.content_max_scroll = max_scroll(state.content_lines.len, (state.viewport_height - 5).max(0))
+                                state.content_lines = reader_view.layout(document, state.content_wrap_width)
+                                state.content_layout_book_id = state.active_book_id
+                                state.content_layout_topic_id = state.active_topic_id
+                                state.content_max_scroll = (state.content_lines.len - (state.viewport_height - 5).max(0)).max(0)
                             }
                         }
                         none => {}
@@ -331,6 +408,28 @@ fn run_reader(initial_catalog: collection.HelpCollection, scanned_dirs: [str], a
                     state.toc_cursor = 0
                     state.toc_scroll = 0
                 }
+                if state.topic_action == "previous" or state.topic_action == "next" {
+                    let forward = state.topic_action == "next"
+                    match adjacent_topic(mounted, state.active_book_id, state.active_topic_id, forward) {
+                        Some(next_id) => {
+                            let mut stack = state.history
+                            history.push(stack, history.HistoryEntry { screen_kind: "reader", book_id: state.active_book_id, topic_id: state.active_topic_id, scroll_row: state.scroll, toc_cursor: state.toc_cursor })
+                            state.history = stack
+                            state.active_topic_id = next_id
+                            state.scroll = 0
+                            let document = topic_document(mounted, state.active_book_id, state.active_topic_id)
+                            state.content_wrap_width = (state.viewport_width - 4).max(1)
+                            state.content_lines = reader_view.layout(document, state.content_wrap_width)
+                            state.content_layout_book_id = state.active_book_id
+                            state.content_layout_topic_id = state.active_topic_id
+                            state.content_max_scroll = (state.content_lines.len - (state.viewport_height - 5).max(0)).max(0)
+                        }
+                        none => {
+                            state.status_message = "이 볼륨의 더 이상 토픽이 없습니다."
+                        }
+                    }
+                }
+                state.topic_action = ""
                 state.toc_action = ""
                 if state.refresh_requested {
                     let previous_scroll = state.scroll
@@ -351,12 +450,16 @@ fn run_reader(initial_catalog: collection.HelpCollection, scanned_dirs: [str], a
                             if state.screen_kind == "reader" {
                                 let document = topic_document(mounted, state.active_book_id, state.active_topic_id)
                                 state.content_wrap_width = (state.viewport_width - 4).max(1)
-                                state.content_lines = buffer.wrap_text(document, state.content_wrap_width)
-                                state.content_max_scroll = max_scroll(state.content_lines.len, (state.viewport_height - 5).max(0))
-                                state.scroll = clamp_scroll(previous_scroll, state.content_max_scroll)
+                                state.content_lines = reader_view.layout(document, state.content_wrap_width)
+                                state.content_layout_book_id = state.active_book_id
+                                state.content_layout_topic_id = state.active_topic_id
+                                state.content_max_scroll = (state.content_lines.len - (state.viewport_height - 5).max(0)).max(0)
+                                state.scroll = reader_view.clamp_scroll(previous_scroll, state.content_lines.len, (state.viewport_height - 5).max(0))
                             } else {
                                 state.content_lines = []
                                 state.content_wrap_width = 0
+                                state.content_layout_book_id = ""
+                                state.content_layout_topic_id = ""
                                 state.content_max_scroll = 0
                                 state.scroll = 0
                             }
@@ -493,12 +596,4 @@ pub fn main() -> i32 {
             return 1
         }
     }
-}
-
-test "reader scroll stays inside the resized viewport range" {
-    assert max_scroll(30, 20) == 10
-    assert clamp_scroll(18, 10) == 10
-    assert clamp_scroll(18, 20) == 18
-    assert clamp_scroll(4, 0) == 0
-    assert clamp_scroll(-2, 20) == 0
 }

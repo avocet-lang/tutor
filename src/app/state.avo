@@ -2,6 +2,7 @@
 use catalog.history as history
 use terminal.terminal as terminal_core
 use ui.menubar as menubar
+use ui.reader_view as reader_view
 use ui.theme as theme
 
 pub struct AppState {
@@ -20,9 +21,12 @@ pub struct AppState {
     pub toc_scroll: i64 = 0
     pub active_book_id: str = ""
     pub active_topic_id: str = ""
-    pub content_lines: [str] = []
+    pub content_lines: [reader_view.RenderedLine] = []
     pub content_wrap_width: i64 = 0
+    pub content_layout_book_id: str = ""
+    pub content_layout_topic_id: str = ""
     pub content_max_scroll: i64 = 0
+    pub topic_action: str = ""
     pub menu: menubar.MenuState
     pub theme: theme.Theme
     pub capabilities: terminal_core.Capabilities

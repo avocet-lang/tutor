@@ -1,0 +1,53 @@
+// Width-aware visual lines and reader layout helpers.
+use terminal.tui.buffer as buffer
+
+pub struct RenderedLine {
+    pub text: str
+    pub cell_width: i64
+}
+
+pub fn layout(document: str, width: i64) -> [RenderedLine] {
+    let wrapped = buffer.wrap_text(document, width.max(1))
+    let mut lines: [RenderedLine] = []
+    for text in wrapped {
+        lines.push(RenderedLine { text: text, cell_width: buffer.display_width(text) })
+    }
+    return lines
+}
+
+pub fn clamp_scroll(scroll: i64, total_lines: i64, visible_lines: i64) -> i64 {
+    return scroll.max(0).min((total_lines - visible_lines).max(0))
+}
+
+pub fn resized_scroll(scroll: i64, old_max: i64, new_max: i64) -> i64 {
+    if old_max <= 0 or new_max <= 0 {
+        return 0
+    }
+    return (scroll.max(0).min(old_max) * new_max / old_max).min(new_max)
+}
+
+pub fn progress(scroll: i64, total_lines: i64, visible_lines: i64) -> i64 {
+    let maximum = (total_lines - visible_lines).max(0)
+    if maximum == 0 {
+        return 0
+    }
+    return (scroll.max(0).min(maximum) * 100 / maximum).min(100)
+}
+
+test "visual line layout wraps mixed-width text without splitting wide cells" {
+    let lines = layout("A한글B", 4)
+    assert lines.len == 2
+    assert lines[0].text == "A한"
+    assert lines[0].cell_width == 3
+    assert lines[1].text == "글B"
+    assert lines[1].cell_width == 3
+}
+
+test "reader scroll clamps and keeps its relative position on resize" {
+    assert clamp_scroll(-1, 100, 20) == 0
+    assert clamp_scroll(95, 100, 20) == 80
+    assert resized_scroll(40, 80, 160) == 80
+    assert resized_scroll(20, 80, 0) == 0
+    assert progress(0, 10, 20) == 0
+    assert progress(40, 100, 20) == 50
+}

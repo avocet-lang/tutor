@@ -133,6 +133,32 @@ fn handle_key(current: mut state.AppState, key: event.KeyEvent) {
         }
         return
     }
+    let page_step = if current.viewport_height > 7 {
+        current.viewport_height - 7
+    } else {
+        20
+    }
+    if current.screen_kind == "reader" and key.modifiers.ctrl {
+        match key.code {
+            event.KeyCode.Home => {
+                current.scroll = 0
+                return
+            }
+            event.KeyCode.End => {
+                current.scroll = current.content_max_scroll
+                return
+            }
+            event.KeyCode.Char("u") => {
+                current.scroll = (current.scroll - page_step).max(0)
+                return
+            }
+            event.KeyCode.Char("d") => {
+                current.scroll = (current.scroll + page_step).min(current.content_max_scroll)
+                return
+            }
+            _ => {}
+        }
+    }
     match key.code {
         event.KeyCode.Char("q") => {
             current.running = false
@@ -171,7 +197,7 @@ fn handle_key(current: mut state.AppState, key: event.KeyEvent) {
                 current.toc_action = "move"
                 current.toc_delta = -(current.viewport_height - 6).max(1)
             } else {
-                current.scroll = (current.scroll - 20).max(0)
+                current.scroll = (current.scroll - page_step).max(0)
             }
         }
         event.KeyCode.PageDown => {
@@ -179,7 +205,7 @@ fn handle_key(current: mut state.AppState, key: event.KeyEvent) {
                 current.toc_action = "move"
                 current.toc_delta = (current.viewport_height - 6).max(1)
             } else {
-                current.scroll = (current.scroll + 20).min(current.content_max_scroll)
+                current.scroll = (current.scroll + page_step).min(current.content_max_scroll)
             }
         }
         event.KeyCode.Left => {
@@ -228,6 +254,26 @@ fn handle_key(current: mut state.AppState, key: event.KeyEvent) {
                 current.toc_action = "collapse-all"
                 current.toc_cursor = 0
                 current.toc_scroll = 0
+            }
+        }
+        event.KeyCode.Char("g") => {
+            if current.screen_kind == "reader" {
+                current.scroll = 0
+            }
+        }
+        event.KeyCode.Char("G") => {
+            if current.screen_kind == "reader" {
+                current.scroll = current.content_max_scroll
+            }
+        }
+        event.KeyCode.Char("[") => {
+            if current.screen_kind == "reader" {
+                current.topic_action = "previous"
+            }
+        }
+        event.KeyCode.Char("]") => {
+            if current.screen_kind == "reader" {
+                current.topic_action = "next"
             }
         }
         event.KeyCode.Esc => {
@@ -415,4 +461,22 @@ test "reader page scrolling clamps at the end and pages up immediately" {
     assert current.scroll == 25
     current = update(current, msg.Msg.Key(event.KeyEvent { code: event.KeyCode.PageUp }))
     assert current.scroll == 5
+}
+
+test "reader supports ctrl page scroll, document endpoints, and adjacent topics" {
+    let caps = terminal_core.Capabilities { platform: terminal_core.Platform.Windows, is_tty: true, color_support: terminal_core.ColorSupport.TrueColor, supports_mouse: true, supports_bracketed_paste: true, supports_focus_events: false, supports_enhanced_keyboard: false, supports_synchronized_output: false, supports_osc52: false }
+    let mut current = state.initial(caps)
+    current.screen_kind = "reader"
+    current.viewport_height = 30
+    current.content_max_scroll = 80
+    current = update(current, msg.Msg.Key(event.KeyEvent { code: event.KeyCode.Char("d"), modifiers: event.KeyModifiers { ctrl: true } }))
+    assert current.scroll == 23
+    current = update(current, msg.Msg.Key(event.KeyEvent { code: event.KeyCode.Char("G") }))
+    assert current.scroll == 80
+    current = update(current, msg.Msg.Key(event.KeyEvent { code: event.KeyCode.Home, modifiers: event.KeyModifiers { ctrl: true } }))
+    assert current.scroll == 0
+    current = update(current, msg.Msg.Key(event.KeyEvent { code: event.KeyCode.Char("]") }))
+    assert current.topic_action == "next"
+    current = update(current, msg.Msg.Key(event.KeyEvent { code: event.KeyCode.Char("[") }))
+    assert current.topic_action == "previous"
 }
