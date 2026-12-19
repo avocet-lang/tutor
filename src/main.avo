@@ -5,22 +5,20 @@ use format.md_compiler as md_compiler
 use format.schema as schema
 use catalog.collection as collection
 use catalog.discovery as discovery
-use catalog.history as history
+use app.msg as msg
+use app.state as app_state
+use app.update as app_update
 use std.env
 use std.fs
 use std.path
 use terminal.error as terminal_error
 use terminal.event as event
 use terminal.geometry as geometry
-use terminal.style as style
+use terminal.terminal as terminal_core
 use terminal.tui.app as app
 use terminal.tui.buffer as buffer
-
-struct ReaderState {
-    scroll: i64 = 0
-    running: bool = true
-    history: history.HistoryStack
-}
+use ui.menubar as menubar
+use ui.theme as theme
 
 fn usage() {
     println("Tutor — Avocet help reader and source compiler")
@@ -93,90 +91,87 @@ fn append_book_text(document: str, book: schema.HelpBookFile) -> str {
     return next
 }
 
-fn render_reader(document: str, state: ReaderState, session: mut app.Session) -> Result<(), terminal_error.TerminalError> {
+fn document_for_args(args: [str]) -> Result<str, schema.HelpFormatError> {
+    let discovered = discovery.discover_volumes(args)?
+    let mounted = collection.mount(discovered.volumes)
+    let mut document = ""
+    if mounted.volumes.is_empty() {
+        document = "No help volumes were found.\n\nSearched directories:\n"
+        for directory in discovered.scanned_dirs {
+            document = document + "  • " + directory + "\n"
+        }
+        document = document + "\nUse --open <book.avhc>, --help-dir <DIR>, or tutor build-all-help."
+    } else {
+        for volume in mounted.volumes {
+            document = append_book_text(document, volume.book)
+        }
+    }
+    return Ok(document)
+}
+
+fn render_reader(document: str, state: app_state.AppState, session: mut app.Session) -> Result<(), terminal_error.TerminalError> {
     let mut frame = app.new_frame(session)
-    let area = frame.area
+    let area: geometry.Rect = frame.area
     let mut buf = frame.buffer
     buffer.clear(buf)
-    let title_style = style.bold(style.fg(style.default_style(), style.Color.Cyan))
-    let muted_style = style.dim(style.default_style())
-    let width = (area.width - 2).max(0)
-    let _ = buffer.write_styled(buf, 1, 0, "Tutor — Help Reader", title_style, width)
-    if area.height > 1 {
-        let _ = buffer.write_styled(buf, 1, 1, "↑/↓ scroll  PgUp/PgDn page  Home beginning  q quit", muted_style, width)
+    let width: i64 = (area.width - 2).max(0)
+    menubar.render(buf, state.menu, state.theme, area.width, area.height)
+    if area.height > 2 {
+        let _ = buffer.write_styled(buf, 1, 2, "Tutor — Help Reader", state.theme.title, width)
     }
-    let lines = buffer.wrap_text(document, (area.width - 4).max(0))
-    if document.trim().is_empty() {
-        let _ = buffer.write_styled(buf, 2, 4, "No help volumes found.", style.bold(style.default_style()), (area.width - 4).max(0))
-        let _ = buffer.write_text(buf, 2, 6, "Place .avhc files in ./help or ~/.avocet/help, or compile one with", (area.width - 4).max(0))
-        let _ = buffer.write_text(buf, 2, 7, "tutor build-help <source-dir> -o <book.avhc>.", (area.width - 4).max(0))
-    } else {
-        let visible = (area.height - 4).max(0)
-        let mut row = 3
-        let mut index = state.scroll
-        while index < lines.len and row < visible + 3 {
-            let _ = buffer.write_text(buf, 2, row, lines[index], (area.width - 4).max(0))
-            row += 1
-            index += 1
+    if area.height > 3 {
+        let _ = buffer.write_styled(buf, 1, 3, "↑/↓ 스크롤 · m/F10 메뉴 · Enter 실행 · F5 새로고침 · q 종료", state.theme.muted, width)
+    }
+    let lines = buffer.wrap_text(document, (area.width - 4).max(1))
+    let mut row = 4
+    let mut index = state.scroll
+    while index < lines.len and row < area.height - 1 {
+        let _ = buffer.write_styled(buf, 2, row, lines[index], state.theme.base, (area.width - 4).max(0))
+        row += 1
+        index += 1
+    }
+    if area.height > 0 {
+        let status = if state.status_message.is_empty() {
+            "? 전체 검색 · i 색인 · B 북마크 · F1 도움말"
+        } else {
+            state.status_message
         }
-        if area.height > 0 {
-            let _ = buffer.write_styled(buf, 1, area.height - 1, "{state.scroll + 1}/{lines.len} lines", muted_style, width)
-        }
+        let _ = buffer.write_styled(buf, 1, area.height - 1, status, state.theme.status, width)
     }
     frame.buffer = buf
     return app.render_frame(session, frame)
 }
 
-fn update_reader(state: ReaderState, ev: event.Event) -> ReaderState {
-    let mut next = state
-    match ev {
-        event.Event.Key(key) => {
-            let released = match key.kind {
-                event.KeyEventKind.Release => true
-                _ => false
-            }
-            if released {
-                return state
-            }
-            match key.code {
-                event.KeyCode.Char("q") => {
-                    next.running = false
-                }
-                event.KeyCode.Esc => {
-                    next.running = false
-                }
-                event.KeyCode.Up => {
-                    next.scroll = (next.scroll - 1).max(0)
-                }
-                event.KeyCode.Down => {
-                    next.scroll += 1
-                }
-                event.KeyCode.PageUp => {
-                    next.scroll = (next.scroll - 20).max(0)
-                }
-                event.KeyCode.PageDown => {
-                    next.scroll += 20
-                }
-                event.KeyCode.Home => {
-                    next.scroll = 0
-                }
-                _ => {}
-            }
-        }
-        _ => {}
-    }
-    return next
-}
-
-fn run_reader(document: str) -> Result<(), terminal_error.TerminalError> {
-    let mut session = app.begin(app.AppConfig {})?
+fn run_reader(document: str, args: [str]) -> Result<(), terminal_error.TerminalError> {
+    let mut active_document = document
+    let caps = terminal_core.capabilities()
+    let config = app.AppConfig { alternate_screen: true, mouse_capture: true, bracketed_paste: true, focus_events: true, enhanced_keyboard: caps.supports_enhanced_keyboard }
+    let mut session = app.begin(config)?
     defer app.end(session)
-    let mut state = ReaderState { history: history.new_stack() }
+    let area = app.area(session)
+    let mut state = app_state.initial(caps)
+    state.viewport_width = area.width
+    state.viewport_height = area.height
     while state.running {
-        render_reader(document, state, session)?
+        render_reader(active_document, state, session)?
         match app.next_event(session)? {
             Some(ev) => {
-                state = update_reader(state, ev)
+                state = app_update.update(state, msg.from_event(ev))
+                if state.refresh_requested {
+                    let previous_scroll = state.scroll
+                    state.refresh_requested = false
+                    match document_for_args(args) {
+                        Ok(refreshed) => {
+                            active_document = refreshed
+                            let lines = buffer.wrap_text(active_document, (state.viewport_width - 4).max(1))
+                            state.scroll = previous_scroll.min((lines.len - 1).max(0))
+                            state.status_message = "도움말 볼륨을 다시 읽었습니다."
+                        }
+                        Err(err) => {
+                            state.status_message = "새로고침 실패: {err}"
+                        }
+                    }
+                }
             }
             none => {}
         }
@@ -289,28 +284,14 @@ pub fn main() -> i32 {
         return build_all_help(args)
     }
 
-    let discovered = match discovery.discover_volumes(args) {
+    let document = match document_for_args(args) {
         Ok(value) => value
         Err(err) => {
             std.io.eprintln("tutor: {err}")
             return 1
         }
     }
-    let mounted = collection.mount(discovered.volumes)
-    let mut document = ""
-    if mounted.volumes.is_empty() {
-        document = "No help volumes were found.\n\nSearched directories:\n"
-        for directory in discovered.scanned_dirs {
-            document = document + "  • " + directory + "\n"
-        }
-        document = document + "\nUse --open <book.avhc>, --help-dir <DIR>, or tutor build-all-help."
-    } else {
-        for volume in mounted.volumes {
-            document = append_book_text(document, volume.book)
-        }
-    }
-
-    match run_reader(document) {
+    match run_reader(document, args) {
         Ok(_) => return 0
         Err(err) => {
             std.io.eprintln("tutor: failed to start help reader: {err}")

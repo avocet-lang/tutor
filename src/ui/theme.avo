@@ -1,0 +1,97 @@
+// Capability-aware palette selection for TrueColor, 256-color, and ANSI16 terminals.
+use terminal.style as style
+use terminal.terminal as terminal_core
+
+pub enum ThemeMode {
+    TrueColorDark
+    Ansi256
+    Ansi16HighContrast
+}
+
+pub struct Theme {
+    pub mode: ThemeMode
+    pub name: str
+    pub base: style.Style
+    pub bar: style.Style
+    pub title: style.Style
+    pub accent: style.Style
+    pub muted: style.Style
+    pub selected: style.Style
+    pub status: style.Style
+}
+
+fn palette(mode: ThemeMode) -> Theme {
+    match mode {
+        ThemeMode.TrueColorDark => {
+            let base = style.Style { fg: style.Color.Rgb(220, 225, 235), bg: style.Color.Rgb(24, 28, 36) }
+            let bar = style.Style { fg: style.Color.Rgb(218, 228, 246), bg: style.Color.Rgb(35, 43, 56), modifiers: style.Modifiers { bold: true } }
+            let title = style.Style { fg: style.Color.Rgb(132, 202, 255), bg: style.Color.Rgb(24, 28, 36), modifiers: style.Modifiers { bold: true } }
+            let accent = style.Style { fg: style.Color.Rgb(100, 190, 255), bg: style.Color.Rgb(24, 28, 36), modifiers: style.Modifiers { bold: true } }
+            let muted = style.Style { fg: style.Color.Rgb(145, 157, 177), bg: style.Color.Rgb(24, 28, 36), modifiers: style.Modifiers { dim: true } }
+            let selected = style.Style { fg: style.Color.Rgb(255, 255, 255), bg: style.Color.Rgb(44, 94, 145), modifiers: style.Modifiers { bold: true } }
+            let status = style.Style { fg: style.Color.Rgb(185, 218, 255), bg: style.Color.Rgb(35, 43, 56) }
+            return Theme { mode: mode, name: "TrueColor Dark", base: base, bar: bar, title: title, accent: accent, muted: muted, selected: selected, status: status }
+        }
+        ThemeMode.Ansi256 => {
+            let base = style.Style { fg: style.Color.Ansi256(252), bg: style.Color.Ansi256(16) }
+            let bar = style.Style { fg: style.Color.Ansi256(255), bg: style.Color.Ansi256(24), modifiers: style.Modifiers { bold: true } }
+            let title = style.Style { fg: style.Color.Ansi256(117), bg: style.Color.Ansi256(16), modifiers: style.Modifiers { bold: true } }
+            let accent = style.Style { fg: style.Color.Ansi256(81), bg: style.Color.Ansi256(16), modifiers: style.Modifiers { bold: true } }
+            let muted = style.Style { fg: style.Color.Ansi256(244), bg: style.Color.Ansi256(16), modifiers: style.Modifiers { dim: true } }
+            let selected = style.Style { fg: style.Color.Ansi256(255), bg: style.Color.Ansi256(25), modifiers: style.Modifiers { bold: true } }
+            let status = style.Style { fg: style.Color.Ansi256(159), bg: style.Color.Ansi256(24) }
+            return Theme { mode: mode, name: "Ansi256", base: base, bar: bar, title: title, accent: accent, muted: muted, selected: selected, status: status }
+        }
+        ThemeMode.Ansi16HighContrast => {
+            let base = style.Style { fg: style.Color.BrightWhite, bg: style.Color.Black }
+            let bar = style.Style { fg: style.Color.BrightWhite, bg: style.Color.Blue, modifiers: style.Modifiers { bold: true } }
+            let title = style.Style { fg: style.Color.BrightCyan, bg: style.Color.Black, modifiers: style.Modifiers { bold: true } }
+            let accent = style.Style { fg: style.Color.BrightYellow, bg: style.Color.Black, modifiers: style.Modifiers { bold: true } }
+            let muted = style.Style { fg: style.Color.BrightBlack, bg: style.Color.Black }
+            let selected = style.Style { fg: style.Color.Black, bg: style.Color.BrightCyan, modifiers: style.Modifiers { bold: true } }
+            let status = style.Style { fg: style.Color.BrightWhite, bg: style.Color.Blue }
+            return Theme { mode: mode, name: "Ansi16 High-Contrast", base: base, bar: bar, title: title, accent: accent, muted: muted, selected: selected, status: status }
+        }
+    }
+}
+
+pub fn adaptive(caps: terminal_core.Capabilities) -> Theme {
+    match caps.color_support {
+        terminal_core.ColorSupport.TrueColor => return palette(ThemeMode.TrueColorDark)
+        terminal_core.ColorSupport.Ansi256 => return palette(ThemeMode.Ansi256)
+        terminal_core.ColorSupport.Ansi16 => return palette(ThemeMode.Ansi16HighContrast)
+        terminal_core.ColorSupport.Unsupported => return palette(ThemeMode.Ansi16HighContrast)
+    }
+}
+
+pub fn next(current: Theme, caps: terminal_core.Capabilities) -> Theme {
+    match caps.color_support {
+        terminal_core.ColorSupport.TrueColor => {
+            match current.mode {
+                ThemeMode.TrueColorDark => return palette(ThemeMode.Ansi256)
+                ThemeMode.Ansi256 => return palette(ThemeMode.Ansi16HighContrast)
+                ThemeMode.Ansi16HighContrast => return palette(ThemeMode.TrueColorDark)
+            }
+        }
+        terminal_core.ColorSupport.Ansi256 => {
+            match current.mode {
+                ThemeMode.Ansi256 => return palette(ThemeMode.Ansi16HighContrast)
+                _ => return palette(ThemeMode.Ansi256)
+            }
+        }
+        terminal_core.ColorSupport.Ansi16 => return palette(ThemeMode.Ansi16HighContrast)
+        terminal_core.ColorSupport.Unsupported => return palette(ThemeMode.Ansi16HighContrast)
+    }
+}
+
+test "adaptive themes map terminal color capabilities to supported palettes" {
+    let true_color = terminal_core.Capabilities { platform: terminal_core.Platform.Windows, is_tty: true, color_support: terminal_core.ColorSupport.TrueColor, supports_mouse: true, supports_bracketed_paste: true, supports_focus_events: false, supports_enhanced_keyboard: false, supports_synchronized_output: false, supports_osc52: false }
+    let ansi256 = terminal_core.Capabilities { platform: terminal_core.Platform.Linux, is_tty: true, color_support: terminal_core.ColorSupport.Ansi256, supports_mouse: true, supports_bracketed_paste: true, supports_focus_events: false, supports_enhanced_keyboard: false, supports_synchronized_output: false, supports_osc52: false }
+    let ansi16 = terminal_core.Capabilities { platform: terminal_core.Platform.Unknown, is_tty: false, color_support: terminal_core.ColorSupport.Unsupported, supports_mouse: false, supports_bracketed_paste: false, supports_focus_events: false, supports_enhanced_keyboard: false, supports_synchronized_output: false, supports_osc52: false }
+    assert adaptive(true_color).name == "TrueColor Dark"
+    assert adaptive(ansi256).name == "Ansi256"
+    assert adaptive(ansi16).name == "Ansi16 High-Contrast"
+    assert next(adaptive(true_color), true_color).name == "Ansi256"
+    assert next(adaptive(ansi256), ansi256).name == "Ansi16 High-Contrast"
+    assert next(adaptive(ansi16), ansi16).name == "Ansi16 High-Contrast"
+}

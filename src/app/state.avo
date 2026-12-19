@@ -1,0 +1,23 @@
+// Runtime state shared by the session loop, menu, and reader view.
+use catalog.history as history
+use terminal.terminal as terminal_core
+use ui.menubar as menubar
+use ui.theme as theme
+
+pub struct AppState {
+    pub running: bool = true
+    pub scroll: i64 = 0
+    pub viewport_width: i64 = 0
+    pub viewport_height: i64 = 0
+    pub outline_visible: bool = false
+    pub refresh_requested: bool = false
+    pub status_message: str = ""
+    pub menu: menubar.MenuState
+    pub theme: theme.Theme
+    pub capabilities: terminal_core.Capabilities
+    pub history: history.HistoryStack
+}
+
+pub fn initial(caps: terminal_core.Capabilities) -> AppState {
+    return AppState { menu: menubar.new_state(), theme: theme.adaptive(caps), capabilities: caps, history: history.new_stack() }
+}

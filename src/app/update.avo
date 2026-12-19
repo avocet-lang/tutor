@@ -1,0 +1,243 @@
+// Pure app-state transitions for keyboard focus, menu activation, and reader controls.
+use app.msg as msg
+use app.state as state
+use catalog.history as history
+use terminal.event as event
+use terminal.geometry as geometry
+use terminal.terminal as terminal_core
+use ui.menubar as menubar
+use ui.theme as theme
+
+fn focus_menu(current: mut state.AppState) {
+    let mut menu = current.menu
+    menubar.focus(menu)
+    current.menu = menu
+}
+
+fn close_menu(current: mut state.AppState) {
+    let mut menu = current.menu
+    menubar.close(menu)
+    current.menu = menu
+}
+
+fn move_menu(current: mut state.AppState, delta: i64) {
+    let mut menu = current.menu
+    menubar.move_selection(menu, delta)
+    current.menu = menu
+}
+
+fn open_menu_dropdown(current: mut state.AppState) {
+    let mut menu = current.menu
+    menubar.open_dropdown(menu)
+    current.menu = menu
+}
+
+fn activate_menu(current: mut state.AppState) -> menubar.MenuAction? {
+    let mut menu = current.menu
+    let action = menubar.activate(menu)
+    current.menu = menu
+    return action
+}
+
+fn apply_action(current: mut state.AppState, action: menubar.MenuAction) {
+    match action {
+        menubar.MenuAction.Home => {
+            current.scroll = 0
+            current.status_message = "목차 시작 위치로 이동했습니다."
+        }
+        menubar.MenuAction.Back => {
+            let mut stack = current.history
+            match history.pop(stack) {
+                Some(entry) => {
+                    current.scroll = entry.scroll_row
+                    current.status_message = "이전 위치로 돌아왔습니다."
+                }
+                none => {
+                    current.status_message = "이전 탐색 위치가 없습니다."
+                }
+            }
+            current.history = stack
+        }
+        menubar.MenuAction.Outline => {
+            current.outline_visible = not current.outline_visible
+            current.status_message = if current.outline_visible {
+                "개요 패널을 표시합니다."
+            } else {
+                "개요 패널을 숨겼습니다."
+            }
+        }
+        menubar.MenuAction.LocalSearch => {
+            current.status_message = "본문 검색 단축키: /"
+        }
+        menubar.MenuAction.GlobalSearch => {
+            current.status_message = "전체 검색 단축키: ?"
+        }
+        menubar.MenuAction.Index => {
+            current.status_message = "심볼 색인 단축키: i"
+        }
+        menubar.MenuAction.Volumes => {
+            current.refresh_requested = true
+        }
+        menubar.MenuAction.Bookmarks => {
+            current.status_message = "북마크 기능은 다음 개발 단계에서 연결됩니다."
+        }
+        menubar.MenuAction.Theme => {
+            current.theme = theme.next(current.theme, current.capabilities)
+            current.status_message = "테마: {current.theme.name}"
+        }
+        menubar.MenuAction.Help => {
+            current.status_message = "↑/↓ 스크롤 · m/F10 메뉴 · Enter 실행 · Esc 닫기 · q 종료"
+        }
+        menubar.MenuAction.Quit => {
+            current.running = false
+        }
+    }
+}
+
+fn handle_key(current: mut state.AppState, key: event.KeyEvent) {
+    match key.kind {
+        event.KeyEventKind.Release => return
+        _ => {}
+    }
+    if current.menu.focused {
+        match key.code {
+            event.KeyCode.Left => move_menu(current, -1)
+            event.KeyCode.Right => move_menu(current, 1)
+            event.KeyCode.Enter => {
+                match activate_menu(current) {
+                    Some(action) => apply_action(current, action)
+                    none => {}
+                }
+            }
+            event.KeyCode.Esc => close_menu(current)
+            event.KeyCode.Function(10) => close_menu(current)
+            event.KeyCode.Char("m") => close_menu(current)
+            _ => {}
+        }
+        return
+    }
+    match key.code {
+        event.KeyCode.Char("q") => {
+            current.running = false
+        }
+        event.KeyCode.Char("m") => focus_menu(current)
+        event.KeyCode.Function(10) => focus_menu(current)
+        event.KeyCode.Function(5) => {
+            current.refresh_requested = true
+        }
+        event.KeyCode.Function(1) => {
+            focus_menu(current)
+            move_menu(current, 9)
+            open_menu_dropdown(current)
+        }
+        event.KeyCode.Home => {
+            current.scroll = 0
+        }
+        event.KeyCode.Up => {
+            current.scroll = (current.scroll - 1).max(0)
+        }
+        event.KeyCode.Down => {
+            current.scroll += 1
+        }
+        event.KeyCode.PageUp => {
+            current.scroll = (current.scroll - 20).max(0)
+        }
+        event.KeyCode.PageDown => {
+            current.scroll += 20
+        }
+        event.KeyCode.Esc => {
+            let mut stack = current.history
+            match history.pop(stack) {
+                Some(entry) => {
+                    current.scroll = entry.scroll_row
+                }
+                none => {
+                    current.status_message = "이전 화면이 없습니다. m/F10으로 메뉴를 여세요."
+                }
+            }
+            current.history = stack
+        }
+        event.KeyCode.Backspace => {
+            let mut stack = current.history
+            match history.pop(stack) {
+                Some(entry) => {
+                    current.scroll = entry.scroll_row
+                }
+                none => {
+                    current.status_message = "이전 화면이 없습니다."
+                }
+            }
+            current.history = stack
+        }
+        _ => {}
+    }
+}
+
+fn handle_mouse(current: mut state.AppState, mouse: event.MouseEvent) {
+    match mouse.kind {
+        event.MouseEventKind.Down(event.MouseButton.Left) => {
+            let mut menu = current.menu
+            let action = menubar.click(menu, mouse.position.col, mouse.position.row, current.viewport_width, current.theme.name)
+            current.menu = menu
+            match action {
+                Some(action) => apply_action(current, action)
+                none => {}
+            }
+        }
+        _ => {}
+    }
+}
+
+pub fn update(current: state.AppState, input: msg.Msg) -> state.AppState {
+    let mut next = current
+    match input {
+        msg.Msg.Key(key) => handle_key(next, key)
+        msg.Msg.Mouse(mouse) => handle_mouse(next, mouse)
+        msg.Msg.Resize(size) => {
+            next.viewport_width = size.cols
+            next.viewport_height = size.rows
+        }
+        msg.Msg.Other => {}
+    }
+    return next
+}
+
+test "menu focus navigates, activates theme, and quit stops the app" {
+    let caps = terminal_core.Capabilities { platform: terminal_core.Platform.Windows, is_tty: true, color_support: terminal_core.ColorSupport.TrueColor, supports_mouse: true, supports_bracketed_paste: true, supports_focus_events: false, supports_enhanced_keyboard: false, supports_synchronized_output: false, supports_osc52: false }
+    let mut current = state.initial(caps)
+    current = update(current, msg.Msg.Key(event.KeyEvent { code: event.KeyCode.Function(10) }))
+    assert current.menu.focused
+    current = update(current, msg.Msg.Key(event.KeyEvent { code: event.KeyCode.Right }))
+    assert current.menu.selected == 1
+    current = update(current, msg.Msg.Key(event.KeyEvent { code: event.KeyCode.Char("m") }))
+    assert not current.menu.focused
+    current.menu.selected = 8
+    current = update(current, msg.Msg.Key(event.KeyEvent { code: event.KeyCode.Function(10) }))
+    current = update(current, msg.Msg.Key(event.KeyEvent { code: event.KeyCode.Enter }))
+    current = update(current, msg.Msg.Key(event.KeyEvent { code: event.KeyCode.Enter }))
+    assert current.theme.name == "Ansi256"
+    current.menu.selected = 10
+    current.menu.focused = true
+    current.menu.dropdown_open = true
+    current = update(current, msg.Msg.Key(event.KeyEvent { code: event.KeyCode.Enter }))
+    assert not current.running
+}
+
+test "F5 requests volume reload and page navigation clamps at document start" {
+    let caps = terminal_core.Capabilities { platform: terminal_core.Platform.Linux, is_tty: true, color_support: terminal_core.ColorSupport.Ansi256, supports_mouse: true, supports_bracketed_paste: true, supports_focus_events: false, supports_enhanced_keyboard: false, supports_synchronized_output: false, supports_osc52: false }
+    let mut current = state.initial(caps)
+    current = update(current, msg.Msg.Key(event.KeyEvent { code: event.KeyCode.Function(5) }))
+    assert current.refresh_requested
+    current.refresh_requested = false
+    current.scroll = 3
+    current = update(current, msg.Msg.Key(event.KeyEvent { code: event.KeyCode.PageUp }))
+    assert current.scroll == 0
+}
+
+test "resize updates the dimensions used for mouse hit testing" {
+    let caps = terminal_core.Capabilities { platform: terminal_core.Platform.Unknown, is_tty: true, color_support: terminal_core.ColorSupport.Ansi16, supports_mouse: true, supports_bracketed_paste: true, supports_focus_events: false, supports_enhanced_keyboard: false, supports_synchronized_output: false, supports_osc52: false }
+    let current = state.initial(caps)
+    let resized = update(current, msg.Msg.Resize(geometry.Size { cols: 100, rows: 30 }))
+    assert resized.viewport_width == 100
+    assert resized.viewport_height == 30
+}

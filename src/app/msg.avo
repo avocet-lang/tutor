@@ -1,0 +1,19 @@
+// Minimal event envelope for app.update; terminal events remain strongly typed.
+use terminal.event as event
+use terminal.geometry as geometry
+
+pub enum Msg {
+    Key(event.KeyEvent)
+    Mouse(event.MouseEvent)
+    Resize(geometry.Size)
+    Other
+}
+
+pub fn from_event(input: event.Event) -> Msg {
+    match input {
+        event.Event.Key(key) => return Msg.Key(key)
+        event.Event.Mouse(mouse) => return Msg.Mouse(mouse)
+        event.Event.Resize(size) => return Msg.Resize(size)
+        _ => return Msg.Other
+    }
+}

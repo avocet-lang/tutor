@@ -1,0 +1,268 @@
+// Fixed-row menu labels, keyboard focus, click targets, and a compact submenu overlay.
+use terminal.geometry as geometry
+use terminal.style as style
+use terminal.tui.buffer as buffer
+use ui.theme as theme
+
+pub enum MenuAction {
+    Home
+    Back
+    Outline
+    LocalSearch
+    GlobalSearch
+    Index
+    Volumes
+    Bookmarks
+    Theme
+    Help
+    Quit
+}
+
+pub struct MenuState {
+    pub focused: bool = false
+    pub dropdown_open: bool = false
+    pub selected: i64 = 0
+}
+
+fn labels() -> [str] {
+    return ["≡ 목", "← 이", "◧ 개", "/ 본", "? 검", "i 색", "F5 볼", "B 북", "T 테", "F1 도움", "q 끝"]
+}
+
+fn action_at(index: i64) -> MenuAction {
+    match index {
+        0 => return MenuAction.Home
+        1 => return MenuAction.Back
+        2 => return MenuAction.Outline
+        3 => return MenuAction.LocalSearch
+        4 => return MenuAction.GlobalSearch
+        5 => return MenuAction.Index
+        6 => return MenuAction.Volumes
+        7 => return MenuAction.Bookmarks
+        8 => return MenuAction.Theme
+        9 => return MenuAction.Help
+        _ => return MenuAction.Quit
+    }
+}
+
+fn item_start(index: i64) -> i64 {
+    let items = labels()
+    let mut col = 0
+    let mut i = 0
+    while i < index and i < items.len {
+        col += buffer.display_width(" " + items[i] + " ")
+        i += 1
+    }
+    return col
+}
+
+fn submenu_start(index: i64, text: str, width: i64) -> i64 {
+    let submenu_width = buffer.display_width(text).min(width.max(0))
+    let preferred = item_start(index)
+    if preferred + submenu_width <= width {
+        return preferred
+    }
+    return (width - submenu_width).max(0)
+}
+
+pub fn new_state() -> MenuState {
+    return MenuState {}
+}
+
+pub fn focus(menu: mut MenuState) {
+    menu.focused = true
+}
+
+pub fn close(menu: mut MenuState) {
+    menu.focused = false
+    menu.dropdown_open = false
+}
+
+pub fn move_selection(menu: mut MenuState, delta: i64) {
+    let count = labels().len
+    menu.focused = true
+    menu.dropdown_open = false
+    menu.selected = (menu.selected + delta + count) % count
+}
+
+pub fn open_dropdown(menu: mut MenuState) {
+    menu.focused = true
+    menu.dropdown_open = true
+}
+
+pub fn activate(menu: mut MenuState) -> MenuAction? {
+    if not menu.focused {
+        menu.focused = true
+        return none
+    }
+    if not menu.dropdown_open {
+        menu.dropdown_open = true
+        return none
+    }
+    let action = action_at(menu.selected)
+    close(menu)
+    return Some(action)
+}
+
+pub fn submenu_text(action: MenuAction, theme_name: str) -> str {
+    match action {
+        MenuAction.Home => return "Enter: 목차 처음으로"
+        MenuAction.Back => return "Enter: 이전 위치로 돌아가기"
+        MenuAction.Outline => return "Enter: 개요 패널 표시 전환"
+        MenuAction.LocalSearch => return "Enter: 본문 검색 열기"
+        MenuAction.GlobalSearch => return "Enter: 전체 도움말 검색 열기"
+        MenuAction.Index => return "Enter: 심볼 색인 열기"
+        MenuAction.Volumes => return "Enter: 도움말 볼륨 다시 읽기"
+        MenuAction.Bookmarks => return "Enter: 북마크 목록 열기"
+        MenuAction.Theme => return "Enter: 다음 테마 (현재 {theme_name})"
+        MenuAction.Help => return "Enter: 키보드 단축키 보기"
+        MenuAction.Quit => return "Enter: Tutor 종료"
+    }
+}
+
+pub fn hit_test(col: i64, row: i64, width: i64, menu: MenuState, theme_name: str) -> i64? {
+    if row == 0 {
+        let items = labels()
+        let mut x = 0
+        let mut index = 0
+        while index < items.len and x < width {
+            let item_width = buffer.display_width(" " + items[index] + " ")
+            if col >= x and col < x + item_width {
+                return Some(index)
+            }
+            x += item_width
+            index += 1
+        }
+    } else if row == 1 and menu.dropdown_open {
+        let action = action_at(menu.selected)
+        let text = " " + submenu_text(action, theme_name) + "  Esc: 닫기 "
+        let x = submenu_start(menu.selected, text, width)
+        let submenu_width = buffer.display_width(text).min(width)
+        if col >= x and col < x + submenu_width {
+            return Some(-1)
+        }
+    }
+    return none
+}
+
+pub fn click(menu: mut MenuState, col: i64, row: i64, width: i64, theme_name: str) -> MenuAction? {
+    match hit_test(col, row, width, menu, theme_name) {
+        Some(index) => {
+            if index < 0 {
+                let action = action_at(menu.selected)
+                close(menu)
+                return Some(action)
+            }
+            if menu.focused and menu.dropdown_open and menu.selected == index {
+                let action = action_at(index)
+                close(menu)
+                return Some(action)
+            }
+            menu.selected = index
+            menu.focused = true
+            menu.dropdown_open = true
+            return none
+        }
+        none => {
+            if row == 0 {
+                close(menu)
+            }
+            return none
+        }
+    }
+}
+
+pub fn render(buf: mut buffer.Buffer, menu: MenuState, palette: theme.Theme, width: i64, height: i64) {
+    if width <= 0 or height <= 0 {
+        return
+    }
+    buffer.fill_rect(buf, geometry.rect(0, 0, width, 1), " ", palette.bar)
+    let items = labels()
+    let mut col = 0
+    let mut index = 0
+    while index < items.len and col < width {
+        let label = " " + items[index] + " "
+        let item_width = buffer.display_width(label)
+        let selected = menu.focused and menu.selected == index
+        let item_style = if selected {
+            palette.selected
+        } else {
+            palette.bar
+        }
+        let _ = buffer.write_styled(buf, col, 0, label, item_style, width - col)
+        col += item_width
+        index += 1
+    }
+    if menu.dropdown_open and height > 1 {
+        let action = action_at(menu.selected)
+        let text = " " + submenu_text(action, palette.name) + "  Esc: 닫기 "
+        let x = submenu_start(menu.selected, text, width)
+        let max_width = (width - x).max(0)
+        buffer.fill_rect(buf, geometry.rect(x, 1, max_width.min(buffer.display_width(text)), 1), " ", palette.selected)
+        let _ = buffer.write_styled(buf, x, 1, text, palette.selected, max_width)
+    }
+}
+
+test "menu hit targets, keyboard activation, and submenu click map to actions" {
+    let mut menu = new_state()
+    let theme_name = "TrueColor Dark"
+    assert item_start(labels().len) <= 80
+    let first_item = hit_test(2, 0, 120, menu, theme_name)
+    match first_item {
+        Some(index) => {
+            assert index == 0
+        }
+        none => {
+            assert false
+        }
+    }
+    match click(menu, item_start(8) + 1, 0, 120, theme_name) {
+        Some(_) => {
+            assert false
+        }
+        none => {
+            assert menu.dropdown_open and menu.selected == 8
+        }
+    }
+    match click(menu, item_start(8) + 2, 1, 120, theme_name) {
+        Some(action) => {
+            assert is_action(action, MenuAction.Theme)
+        }
+        none => {
+            assert false
+        }
+    }
+    focus(menu)
+    move_selection(menu, 1)
+    assert menu.selected == 9
+    match activate(menu) {
+        Some(_) => {
+            assert false
+        }
+        none => {}
+    }
+    match activate(menu) {
+        Some(action) => {
+            assert is_action(action, MenuAction.Help)
+        }
+        none => {
+            assert false
+        }
+    }
+}
+
+fn is_action(actual: MenuAction, expected: MenuAction) -> bool {
+    match (actual, expected) {
+        (MenuAction.Home, MenuAction.Home) => return true
+        (MenuAction.Back, MenuAction.Back) => return true
+        (MenuAction.Outline, MenuAction.Outline) => return true
+        (MenuAction.LocalSearch, MenuAction.LocalSearch) => return true
+        (MenuAction.GlobalSearch, MenuAction.GlobalSearch) => return true
+        (MenuAction.Index, MenuAction.Index) => return true
+        (MenuAction.Volumes, MenuAction.Volumes) => return true
+        (MenuAction.Bookmarks, MenuAction.Bookmarks) => return true
+        (MenuAction.Theme, MenuAction.Theme) => return true
+        (MenuAction.Help, MenuAction.Help) => return true
+        (MenuAction.Quit, MenuAction.Quit) => return true
+        _ => return false
+    }
+}
