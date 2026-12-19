@@ -4,16 +4,16 @@
 lockfile_version = 1
 
 [[package]]
-name = "avocet-terminal"
+name = "terminal"
 version = "0.1.0"
-source = "git:https://github.com/avocet-lang/avocet-terminal.git"
-rev = "6c8ff5101bee6901267278dc0c767b888e607a41"
-checksum = "sha256:41cc7cb8f99896c2587d1fd62a6820fa420e555c259d42c5a44ad62f273cc414"
+source = "git:https://github.com/avocet-lang/terminal.git"
+rev = "239bd049e0798544ceee1b6d2493cbc42d42d05f"
+checksum = "sha256:4a8050d3c88b6570224a1c757a9fe8d455221f71bbda6a809ead11e8a0f6af6a"
 dependencies = []
 
 [[package]]
-name = "avocet-tutor"
-version = "0.1.1"
+name = "tutor"
+version = "0.1.2"
 source = "path:."
-checksum = "sha256:cf440af67bd857dd9abc49ca04e5d9fc8e9485f160cb973972984b3f0485165b"
-dependencies = ["avocet-terminal"]
+checksum = "sha256:ff220c24190075ee2536a891a89cf11bb65afc4d0c8a47e564ccf354c285015e"
+dependencies = ["terminal"]

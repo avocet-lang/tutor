@@ -1,4 +1,4 @@
-# Avocet Tutor (`avocet-tutor`)
+# Tutor
 
 과거 Windows의 **Compiled HTML Help (`hh.exe` / `.chm`)** 도구처럼 독립된 도움말 파일(`.avhc`)을 로드하여, **Avocet 언어 문법**, **표준 라이브러리(`std.*`)**, **공식 개발 툴체인**, 그리고 **사용자가 작성한 패키지의 API 레퍼런스 매뉴얼**까지 하나의 터미널 화면에서 탐색·검색할 수 있는 **확장형 TUI 도움말 뷰어 & 레퍼런스 시스템**입니다.
 
@@ -8,9 +8,9 @@
 
 ## 1. 프로젝트 개요
 
-`avocet-tutor`는 컨텐츠를 실행 바이너리에 하드코딩하거나 임베딩하지 않고, **표준화된 외부 도움말 파일(`.avhc` — Avocet Compiled Help)** 단위로 분리하여 로드·병합하는 아키텍처를 채택합니다.
+`tutor`는 컨텐츠를 실행 바이너리에 하드코딩하거나 임베딩하지 않고, **표준화된 외부 도움말 파일(`.avhc` — Avocet Compiled Help)** 단위로 분리하여 로드·병합하는 아키텍처를 채택합니다.
 
-크로스 플랫폼 터미널 프레임워크인 [`avocet-terminal`](https://github.com/avocet-lang/avocet-terminal)을 기반으로 구현되어 Windows와 Linux 터미널 환경에서 마우스와 키보드를 모두 활용한 빠르고 쾌적한 문서 탐색 경험을 제공합니다.
+크로스 플랫폼 터미널 프레임워크인 [`terminal`](https://github.com/avocet-lang/terminal)을 기반으로 구현되어 Windows와 Linux 터미널 환경에서 마우스와 키보드를 모두 활용한 빠르고 쾌적한 문서 탐색 경험을 제공합니다.
 
 ### 핵심 지향점
 
@@ -102,7 +102,7 @@
 
 ### 4.2. 사용자 패키지 도움말 생성 및 마운트
 
-사용자가 직접 작성한 패키지나 서드파티 라이브러리(예: `avocet-terminal`)의 레퍼런스 매뉴얼을 `.avhc` 파일로 빌드하여 추가할 수 있습니다.
+사용자가 직접 작성한 패키지나 서드파티 라이브러리(예: `terminal`)의 레퍼런스 매뉴얼을 `.avhc` 파일로 빌드하여 추가할 수 있습니다.
 
 ```bash
 # 1. 사용자 패키지(Avocet.toml + avocet doc 출력 + docs/)로부터 .avhc 도움말 파일 빌드
@@ -121,7 +121,7 @@ avocet run -- --help-dir ./help --open ~/.avocet/help/my-package.avhc
 ### 5.1. 사전 요구사항
 
 - **Avocet 툴체인** (`avocet` CLI, Edition `2026`)
-- **C 컴파일러** (`avocet-terminal` 네이티브 심 라이브러리 빌드용: Windows MSVC/MinGW, Linux GCC/Clang)
+- **C 컴파일러** (`terminal` 네이티브 심 라이브러리 빌드용: Windows MSVC/MinGW, Linux GCC/Clang)
 
 ### 5.2. 빌드 및 실행
 
@@ -129,11 +129,11 @@ avocet run -- --help-dir ./help --open ~/.avocet/help/my-package.avhc
 # 1. 의존성 잠금 확인 및 동기화
 avocet pkg lock
 
-# 2. (최초 1회, 네이티브 심 라이브러리가 없는 경우) avocet-terminal 네이티브 라이브러리 빌드
+# 2. (최초 1회, 네이티브 심 라이브러리가 없는 경우) terminal 네이티브 라이브러리 빌드
 # Windows:
-.avocet\deps\avocet-terminal\native\build.bat
+.avocet\deps\terminal\native\build.bat
 # Linux:
-./.avocet/deps/avocet-terminal/native/build.sh
+./.avocet/deps/terminal/native/build.sh
 
 # 3. 공식 도움말 소스(help-src/*)를 배포용 도움말 파일(help/*.avhc)로 컴파일
 avocet run -- build-all-help
@@ -154,8 +154,8 @@ avocet build --release
 ## 6. 프로젝트 구조
 
 ```text
-avocet-tutor/
-├── Avocet.toml                 # 패키지 매니페스트 및 avocet-terminal 의존성 선언
+tutor/
+├── Avocet.toml                 # 패키지 매니페스트 및 terminal 의존성 선언
 ├── Avocet.lock                 # 결정론적 의존성 잠금 파일
 ├── README.md                   # 프로젝트 소개 및 사용자 가이드
 ├── docs/

@@ -1,9 +1,9 @@
-# Avocet Tutor 주단위 세부 개발 계획서 (`weekly-plan.md`)
+# Tutor 주단위 세부 개발 계획서 (`weekly-plan.md`)
 
-- **프로젝트명**: `avocet-tutor`
+- **프로젝트명**: `tutor`
 - **기준 문서**: [`docs/development-plan.md`](development-plan.md) (§8 단계별 개발 로드맵)
 - **라이선스**: Apache License, Version 2.0
-- **기반 환경**: Avocet (`edition = "2026"`), `avocet-terminal` (`v0.1.0`)
+- **기반 환경**: Avocet (`edition = "2026"`), `terminal` (`v0.1.0`)
 
 ---
 
@@ -50,7 +50,7 @@
 | **Phase 5**<br>공식 외부 도움말 3대 볼륨<br>& 패키지 레퍼런스 구축 | `0.5.1` | Week 14 | `avocet-lang.avhc` 전반부 집필 (Part I ~ III: 기초 문법·타입·모듈) | `help-src/avocet-lang/*`, `help/avocet-lang.avhc` |
 | | `0.5.2` | Week 15 | `avocet-lang.avhc` 후반부 집필 (Part IV ~ VII: MVS·계약·FFI·진단) | `help-src/avocet-lang/*`, `help/avocet-lang.avhc` |
 | | `0.5.3` | Week 16 | `avocet-stdlib.avhc` 18개 표준 라이브러리 전 모듈 레퍼런스 구축 | `help-src/avocet-stdlib/*`, `help/avocet-stdlib.avhc` |
-| | `0.5.4` | Week 17 | `avocet-tools.avhc` 공식 도구 매뉴얼 완결 및 `avocet-terminal.avhc` 검증 | `help-src/avocet-tools/*`, `help/*.avhc` |
+| | `0.5.4` | Week 17 | `avocet-tools.avhc` 공식 도구 매뉴얼 완결 및 `terminal.avhc` 검증 | `help-src/avocet-tools/*`, `help/*.avhc` |
 | **Phase 6**<br>크로스 플랫폼 통합 검증<br>및 릴리즈 패키징 | `0.6.1` | Week 18 | 대용량 볼륨 로딩·검색 성능 최적화 및 Windows/Linux 실환경 호환성 검증 | 성능 벤치마크, 플랫폼 호환성 패치 |
 | | `0.6.2` | Week 19 | 최종 품질 게이트 점검, 배포 디렉터리 패키징 및 정식 릴리즈 준비 | 릴리즈 바이너리 + `help/*.avhc` 번들 |
 
@@ -106,16 +106,16 @@
      - 공개 심볼 섹션(`###`) → 선언 코드 블록, 필드/메서드 목록, 계약 절(`Invariant:`, `Requires:`, `Ensures:`), `Example:` 예제를 `BlockRecord`와 `SymbolRecord`로 정밀 변환
   3. 패키지 내 `README.md` 및 `docs/*.md` 가이드 문서를 API 레퍼런스 목차 상단에 자동 병합하는 하이브리드 패키지 빌더 구현.
   4. `src/main.avo` CLI 인자 분기 구현:
-     - `avocet-tutor build-help <input-dir> -o <output.avhc>`
-     - `avocet-tutor build-all-help` (`help-src/*` 일괄 빌드)
+     - `tutor build-help <input-dir> -o <output.avhc>`
+     - `tutor build-all-help` (`help-src/*` 일괄 빌드)
 - **검증 및 완료 기준**:
-  - 실제 의존 패키지인 `.avocet/deps/avocet-terminal`을 입력으로 실행하여 `avocet-terminal.avhc`가 정상 생성되고 `loader.load_book` 검증을 통과함.
+  - 실제 의존 패키지인 `.avocet/deps/terminal`을 입력으로 실행하여 `terminal.avhc`가 정상 생성되고 `loader.load_book` 검증을 통과함.
 
 ---
 
 ### Phase 2 — 다중 볼륨 카탈로그 및 TUI 코어 내비게이션 구현
 
-여러 외부 `.avhc` 파일을 하나의 컬렉션으로 마운트하고, `avocet-terminal` 기반의 상단 메뉴 바와 전체 목차 화면 탐색을 완성합니다.
+여러 외부 `.avhc` 파일을 하나의 컬렉션으로 마운트하고, `terminal` 기반의 상단 메뉴 바와 전체 목차 화면 탐색을 완성합니다.
 
 #### `0.2.1` (Phase 2 · 1주차 / Week 4) — 볼륨 자동 탐색(Discovery), 다중 마운트 카탈로그 및 히스토리 엔진
 
@@ -324,7 +324,7 @@
 #### `0.5.4` (Phase 5 · 4주차 / Week 17) — `avocet-tools.avhc` 공식 도구 매뉴얼 완결 및 사용자 패키지 통합 검증
 
 - **목표**: 별도의 외부 매뉴얼이 필요 없는 공식 툴체인 완벽 가이드 볼륨을 완성하고 다중 볼륨 상호 참조를 완결한다.
-- **대상 산출물**: `help-src/avocet-tools/`, `help/avocet-tools.avhc`, `help/avocet-terminal.avhc`
+- **대상 산출물**: `help-src/avocet-tools/`, `help/avocet-tools.avhc`, `help/terminal.avhc`
 - **세부 작업**:
   1. **패키지 & 매니페스트 매뉴얼**: `Avocet.toml`(`package`, `exports`, `dependencies`, `[native]` 전이적 C 링크 설정, 워크스페이스) & `Avocet.lock` 상세 스키마, `avocet pkg` (`init`, `add`, `lock`, `tree`, `publish`) 전 옵션 및 워크플로 집필.
   2. **코어 CLI 매뉴얼**: `avocet check`(`--dump-mir`, `--error-format ai-json`, `AVOCET_STRICT_ALLOC_AUDIT`), `test`(`--filter`, `-p`), `build` & `run`(`--release`, `--target`, `--emit-obj`, `--fat`, `--strict-gpu`, `--emit-llvm-ir`, `--emit-wit`, `-I`/`-l`/`-L`, `-- <ARGS>`), `fmt`(`--check`, `--stdout`), `doc`(`--stdlib`, `-o`, `llms.txt`), `spec`, 그리고 환경 변수 총정리 집필.
@@ -332,8 +332,8 @@
      - `avocet lsp` 에디터별(VS Code, Neovim, Helix, Zed) 연동 설정
      - `avocet mcp` (`stdio` / Streamable `http`) 설정 및 5단계 AI 자가 치유 프로토콜 상세 해설
      - `avocet emit-mlir` 다단계 로워링(`--pretty`, `--lower-scf`, `--lower-linalg`, `--simd`, `--emit-llvm-dialect`, `--emit-llvm`, `--gpu`, `--emit-ptx`, `--emit-nvvm`, `--emit-spirv`, `--emit-msl`, `--wasm`, `--emit-wit`, `--verify`) 완벽 해설
-     - 사용자 패키지 개발자를 위한 `avocet-tutor build-help` `.avhc` 매뉴얼 제작·배포 가이드 집필
-  4. 사용자 패키지 레퍼런스 실증 볼륨인 `avocet-terminal.avhc`를 최신 스키마로 빌드하고, 4개 볼륨 전체의 `avhelp://` 교차 링크 무결성 전수 검사 테스트 실행.
+     - 사용자 패키지 개발자를 위한 `tutor build-help` `.avhc` 매뉴얼 제작·배포 가이드 집필
+  4. 사용자 패키지 레퍼런스 실증 볼륨인 `terminal.avhc`를 최신 스키마로 빌드하고, 4개 볼륨 전체의 `avhelp://` 교차 링크 무결성 전수 검사 테스트 실행.
 - **검증 및 완료 기준**:
   - `avocet --help` 및 모든 서브커맨드의 공개 플래그 100% 수록 확인, 전 볼륨 교차 링크 깨짐 0건 자동 검증 통과.
 

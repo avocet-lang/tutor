@@ -1,9 +1,9 @@
 # Avocet Tutor 개발 계획서 (`development-plan.md`)
 
-- **프로젝트명**: `avocet-tutor`
+- **프로젝트명**: `tutor`
 - **라이선스**: Apache License, Version 2.0
 - **기반 언어 / 에디션**: Avocet (`edition = "2026"`, 언어 명세 `v0.4.14` 기준)
-- **핵심 의존성**: [`avocet-terminal`](https://github.com/avocet-lang/avocet-terminal) (`v0.1.0`)
+- **핵심 의존성**: [`terminal`](https://github.com/avocet-lang/terminal) (`v0.1.0`)
 - **아키텍처 모델**: Windows Compiled HTML Help (`hh.exe` + `.chm`) 스타일의 **분리형 TUI 도움말 뷰어 & 외부 도움말 볼륨(`.avhc`) 시스템**
 - **지원 플랫폼**: Windows (Windows Terminal, PowerShell/CMD 콘솔 호스트), Linux (POSIX TTY, xterm/Kitty/WezTerm/Alacritty 등)
 
@@ -11,7 +11,7 @@
 
 ## 1. 프로젝트 비전 및 아키텍처 철학
 
-`avocet-tutor`는 과거 Windows 개발 환경의 표준 레퍼런스 뷰어였던 **Compiled HTML Help (`hh.exe` / `.chm`)** 와 같은 역할을 Avocet 생태계의 터미널(TUI) 환경에서 수행하는 **범용 대화형 도움말 뷰어 및 공식 레퍼런스 스위트**입니다.
+`tutor`는 과거 Windows 개발 환경의 표준 레퍼런스 뷰어였던 **Compiled HTML Help (`hh.exe` / `.chm`)** 와 같은 역할을 Avocet 생태계의 터미널(TUI) 환경에서 수행하는 **범용 대화형 도움말 뷰어 및 공식 레퍼런스 스위트**입니다.
 
 ### 1.1. 왜 외부 도움말 파일 아키텍처인가?
 
@@ -20,9 +20,9 @@
 1. **Avocet 언어 문법 가이드 (`avocet-lang.avhc`)**: 기초부터 고급(MVS + Perceus, 계약, 동시성, SIMD/GPU, C/Python FFI)까지의 방대한 언어 레퍼런스
 2. **Avocet 표준 라이브러리 레퍼런스 (`avocet-stdlib.avhc`)**: `std.core`, `std.fs`, `std.http`, `std.par`, `std.tensor` 등 18개 표준 모듈(170개 이상 공개 심볼)의 상세 API 매뉴얼
 3. **Avocet 공식 도구 완벽 매뉴얼 (`avocet-tools.avhc`)**: `avocet` CLI 전 서브커맨드, `Avocet.toml`, LSP, MCP, MLIR/GPU/WASI 빌드 도구 설명서
-4. **사용자 및 서드파티 패키지 레퍼런스 (`<package>.avhc`)**: 사용자가 직접 작성한 패키지나 워크스페이스 의존성(예: `avocet-terminal.avhc`)의 API 매뉴얼
+4. **사용자 및 서드파티 패키지 레퍼런스 (`<package>.avhc`)**: 사용자가 직접 작성한 패키지나 워크스페이스 의존성(예: `terminal.avhc`)의 API 매뉴얼
 
-따라서 **실행 바이너리(`avocet-tutor`) 내부에 컨텐츠를 하드코딩하거나 임베딩하지 않고**, 명확히 정의된 **도움말 파일 형식 규격(AHF v1 — `.avhc`)** 에 따라 별도의 외부 파일로 구성합니다. 실행 파일은 지정된 경로의 `.avhc` 볼륨들을 동적으로 탐색·마운트하여 **하나의 통합 목차(TOC), 심볼 색인(Index), 전체 검색(`?`)** 화면으로 병합해 제공합니다.
+따라서 **실행 바이너리(`tutor`) 내부에 컨텐츠를 하드코딩하거나 임베딩하지 않고**, 명확히 정의된 **도움말 파일 형식 규격(AHF v1 — `.avhc`)** 에 따라 별도의 외부 파일로 구성합니다. 실행 파일은 지정된 경로의 `.avhc` 볼륨들을 동적으로 탐색·마운트하여 **하나의 통합 목차(TOC), 심볼 색인(Index), 전체 검색(`?`)** 화면으로 병합해 제공합니다.
 
 ---
 
@@ -32,7 +32,7 @@
 
 | 구분 | 요구사항 | 상세 동작 정의 |
 | :--- | :--- | :--- |
-| **TUI 엔진** | `avocet-terminal` 기반 구현 | `avocet_terminal.tui.app.Session` 런타임, 더블 버퍼 차분 렌더링(`tui.buffer`), 제약 기반 레이아웃(`tui.layout`), 위젯(`tui.widget`), 이벤트·클립보드 제어 활용 |
+| **TUI 엔진** | `terminal` 기반 구현 | `terminal.tui.app.Session` 런타임, 더블 버퍼 차분 렌더링(`tui.buffer`), 제약 기반 레이아웃(`tui.layout`), 위젯(`tui.widget`), 이벤트·클립보드 제어 활용 |
 | **외부 컨텐츠 분리** | 별도 도움말 파일 로드 | 컨텐츠 하드코딩/임베딩 금지. 외부 `.avhc` 도움말 파일(및 개발 중 소스 번들 디렉터리)을 런타임에 로드·병합하고 `F5` 핫 리로드 지원 |
 | **초기 화면** | 전체 통합 목차(TOC) 표시 | 앱 실행 시 마운트된 모든 도움말 볼륨(언어·표준 라이브러리·도구·사용자 패키지)의 트리형 목차 표시. **스크롤** 및 노드 **접기/펼치기** 지원 |
 | **항목 선택** | 마우스 및 키보드 선택 | 마우스 좌클릭 또는 방향키(`↑`/`↓`/`←`/`→`)로 항목 이동 후 `Space` / `Enter` 키로 폴더 접기·펼치기 또는 토픽 열기 |
@@ -47,14 +47,14 @@
 
 ## 3. 도움말 파일 형식 규격 (Avocet Help Format — AHF v1)
 
-Windows HTML Help가 **저작용 프로젝트 소스(`.hhp` + `.hhc` + `.hhk` + `.html`)** 와 **컴파일된 단일 배포 파일(`.chm`)** 의 2계층으로 구성되었던 것처럼, `avocet-tutor` 역시 저작·유지보수의 편의성과 런타임 로딩 속도를 모두 확보하기 위해 **저작용 소스 번들 규격**과 **컴파일된 단일 도움말 파일(`.avhc`) 규격**을 함께 정의합니다.
+Windows HTML Help가 **저작용 프로젝트 소스(`.hhp` + `.hhc` + `.hhk` + `.html`)** 와 **컴파일된 단일 배포 파일(`.chm`)** 의 2계층으로 구성되었던 것처럼, `tutor` 역시 저작·유지보수의 편의성과 런타임 로딩 속도를 모두 확보하기 위해 **저작용 소스 번들 규격**과 **컴파일된 단일 도움말 파일(`.avhc`) 규격**을 함께 정의합니다.
 
 ```text
  [사용자 패키지(.avo / Avocet.toml)] ──(avocet doc)──▶ [llms.txt + docs/*.md] ┐
-                                                                               ├──(avocet-tutor build-help)──▶ [ <book>.avhc ]
+                                                                               ├──(tutor build-help)──▶ [ <book>.avhc ]
  [공식 매뉴얼 저작 소스 (book.json + topics/*.md)] ────────────────────────────┘                                      │
                                                                                                     런타임 동적 마운트 ▼
-                                                                                                          [ avocet-tutor 뷰어 ]
+                                                                                                          [ tutor 뷰어 ]
 ```
 
 ### 3.1. 설계 제약 및 Avocet 네이티브 호환성 원칙
@@ -127,7 +127,7 @@ pub struct SymbolRecord {
 pub struct HelpBookFile {
     pub format: str             // 반드시 "avocet-help-v1"
     pub format_version: i64     // 현재 규격 버전: 1
-    pub book_id: str            // 전역 고유 볼륨 ID (예: "avocet-lang", "avocet-stdlib", "avocet-terminal")
+    pub book_id: str            // 전역 고유 볼륨 ID (예: "avocet-lang", "avocet-stdlib", "terminal")
     pub title: str              // 볼륨 표시 이름 (예: "Avocet 표준 라이브러리 레퍼런스")
     pub version: str            // 패키지 또는 언어 명세 버전 (예: "0.4.14", "0.1.0")
     pub category: str           // "language" | "stdlib" | "tooling" | "package"
@@ -208,7 +208,7 @@ pub fn read_text(path: str) -> Result<str, str>
 
 - **절대 경로**: `avhelp://<book_id>/<topic_id>` 또는 `avhelp://<book_id>/<topic_id>#<anchor>`
   - 예: `avhelp://avocet-stdlib/std.arena#Pool`
-  - 예: `avhelp://avocet-terminal/tui.app#Session`
+  - 예: `avhelp://terminal/tui.app#Session`
 - **현재 볼륨 내 상대 경로**: `avhelp://./<topic_id>#<anchor>`
 - **미마운트 볼륨 링크 처리**: 대상 `<book_id>`가 현재 로드되어 있지 않으면 크래시하지 않고 하단 상태 바에 `"도움말 볼륨 '<book_id>.avhc'가 로드되지 않았습니다"` 안내 토스트를 표시합니다.
 
@@ -219,13 +219,13 @@ pub fn read_text(path: str) -> Result<str, str>
 1. **입력 소스 수집**:
    - 패키지의 `Avocet.toml`에서 `[package].name`, `version`, `[package].exports` 메타데이터를 읽습니다.
    - `avocet doc <pkg-dir>`(표준 라이브러리는 `avocet doc --stdlib`)이 생성하는 구조화된 `llms.txt`를 파싱하여 모든 공개 모듈(`##`), 공개 심볼(`###`), 타입/함수 선언 블록, 구조체 필드/메서드 목록, 계약 조건(`Invariant:`, `Requires:`, `Ensures:`), 인라인 예제(`Example:`)를 자동으로 `TopicRecord`, `BlockRecord(kind="signature"|"code")`, `SymbolRecord`로 변환합니다.
-   - 패키지 내에 `README.md`나 `docs/*.md`(예: `avocet-terminal`의 `docs/api-guide.md`)가 존재하면「패키지 가이드」섹션으로 목차 상단에 함께 병합합니다.
+   - 패키지 내에 `README.md`나 `docs/*.md`(예: `terminal`의 `docs/api-guide.md`)가 존재하면「패키지 가이드」섹션으로 목차 상단에 함께 병합합니다.
 2. **출력 및 검증**:
    - 참조 무결성 검사를 거친 뒤 단일 `<package-name>.avhc` 파일을 출력합니다.
 
 ### 3.6. 외부 도움말 탐색 경로 (Discovery & Mount Order)
 
-`avocet-tutor` 실행 시 아래 경로를 순서대로 스캔하여 발견된 `.avhc` 볼륨들을 마운트합니다(동일 `book_id`가 여러 경로에 있으면 앞선 우선순위 경로의 파일이 우선 적용되어 로컬 개발 중인 최신 문서 확인이 용이합니다).
+`tutor` 실행 시 아래 경로를 순서대로 스캔하여 발견된 `.avhc` 볼륨들을 마운트합니다(동일 `book_id`가 여러 경로에 있으면 앞선 우선순위 경로의 파일이 우선 적용되어 로컬 개발 중인 최신 문서 확인이 용이합니다).
 
 1. CLI 명시 파일: `--open <path/to/book.avhc>` (반복 지정 가능)
 2. CLI 명시 디렉터리: `--help-dir <DIR>`
@@ -238,19 +238,19 @@ pub fn read_text(path: str) -> Result<str, str>
 
 ---
 
-## 4. 기술 스택 및 `avocet-terminal` 활용 설계
+## 4. 기술 스택 및 `terminal` 활용 설계
 
-### 4.1. `avocet-terminal` 모듈 매핑
+### 4.1. `terminal` 모듈 매핑
 
-| `avocet-terminal` 모듈 | `avocet-tutor` 내 활용 역할 |
+| `terminal` 모듈 | `tutor` 내 활용 역할 |
 | :--- | :--- |
-| `avocet_terminal.tui.app` | `app.begin(AppConfig)` / `defer app.end(sess)`로 대체 화면·마우스·Bracketed Paste 활성화 및 안전한 복원, `next_event` 폴링, 프레임 차분 출력 |
-| `avocet_terminal.tui.layout` | 상단 메뉴 바(`Fixed(1)`), 브레드크럼(`Fixed(1)`), 본문 뷰포트(`Fill(1)`), 검색/상태 바(`Fixed(1)~Fixed(2)`), 좌측 개요 패널(`Fixed(34)` 또는 `Percentage(28)`) 분할 |
-| `avocet_terminal.tui.buffer` | 한글·영문·박스 문자 표시 폭 계산(`display_width`, `wrap_text`, `truncate_to_width`), 구문 강조·시그니처 카드·검색어 부분 하이라이트 렌더링 |
-| `avocet_terminal.tui.widget` | 검색·색인 입력창(`TextInputState`), 볼륨별 학습 진도율(`Gauge`), 모달(`Block`/`Modal`), 포커스 순서(`FocusOrder`) 및 클릭 히트 영역 관리 |
-| `avocet_terminal.event` | 방향키·`Space`·`Enter`·`Esc`·`Backspace`·`Home`·`PageUp`/`PageDown`·`/`·`?`·`i`·`F5`, 마우스 클릭·휠 스크롤, `Resize`, `Paste` 처리 |
-| `avocet_terminal.style` | 테마 팔레트(TrueColor / 256색 / 16색), 볼륨 카테고리 배지 색상, `Modifiers` 기반 키워드·검색 매치 강조 |
-| `avocet_terminal.clipboard` | 코드 예제 및 API 시그니처의 로컬 클립보드 / 원격 OSC 52 복사 |
+| `terminal.tui.app` | `app.begin(AppConfig)` / `defer app.end(sess)`로 대체 화면·마우스·Bracketed Paste 활성화 및 안전한 복원, `next_event` 폴링, 프레임 차분 출력 |
+| `terminal.tui.layout` | 상단 메뉴 바(`Fixed(1)`), 브레드크럼(`Fixed(1)`), 본문 뷰포트(`Fill(1)`), 검색/상태 바(`Fixed(1)~Fixed(2)`), 좌측 개요 패널(`Fixed(34)` 또는 `Percentage(28)`) 분할 |
+| `terminal.tui.buffer` | 한글·영문·박스 문자 표시 폭 계산(`display_width`, `wrap_text`, `truncate_to_width`), 구문 강조·시그니처 카드·검색어 부분 하이라이트 렌더링 |
+| `terminal.tui.widget` | 검색·색인 입력창(`TextInputState`), 볼륨별 학습 진도율(`Gauge`), 모달(`Block`/`Modal`), 포커스 순서(`FocusOrder`) 및 클릭 히트 영역 관리 |
+| `terminal.event` | 방향키·`Space`·`Enter`·`Esc`·`Backspace`·`Home`·`PageUp`/`PageDown`·`/`·`?`·`i`·`F5`, 마우스 클릭·휠 스크롤, `Resize`, `Paste` 처리 |
+| `terminal.style` | 테마 팔레트(TrueColor / 256색 / 16색), 볼륨 카테고리 배지 색상, `Modifiers` 기반 키워드·검색 매치 강조 |
+| `terminal.clipboard` | 코드 예제 및 API 시그니처의 로컬 클립보드 / 원격 OSC 52 복사 |
 
 ### 4.2. 하이브리드 렌더링 및 Avocet 코딩 원칙
 
@@ -282,23 +282,23 @@ pub fn read_text(path: str) -> Result<str, str>
 ```text
  [≡ 목차(Home)] [← 이전(Esc)] [◧ 개요(o)] [🔍 본문(/)] [🌐 통합검색(?)] [🔤 색인(i)] [📂 볼륨(F5)] [★ 북마크(B)] [🎨 테마] [? 도움말(F1)] [✕ 종료(q)]
 ┌─ 전체 도움말 목차 (4개 볼륨 마운트됨) ──────── [모두 펼치기: e | 접기: E] ─┬─ 볼륨 / 단원 미리보기 ────────────────────────┐
-│ ▼ 📘 Avocet 언어 문법 가이드 (v0.4.14)                        [avocet-lang] │ [패키지] avocet-terminal (v0.1.0)             │
-│   ▶ Part I. 시작하기 & 6대 골든 룰                                         │ 파일: ~/.avocet/help/avocet-terminal.avhc     │
+│ ▼ 📘 Avocet 언어 문법 가이드 (v0.4.14)                        [avocet-lang] │ [패키지] terminal (v0.1.0)             │
+│   ▶ Part I. 시작하기 & 6대 골든 룰                                         │ 파일: ~/.avocet/help/terminal.avhc     │
 │   ▶ Part II. 기초 문법과 타입 시스템                                       │ ───────────────────────────────────────────── │
 │   ▼ Part IV. 메모리 모델 (MVS + Perceus)                                   │ Windows와 Linux를 지원하는 크로스 플랫폼      │
 │       · 4.1 가변 값 의미론(MVS)과 Copy-on-Write                          ▲ │ 터미널 I/O 및 고수준 MVU TUI 프레임워크       │
 │       · 4.2 2급 참조와 mut 파라미터 (E2041)                              █ │ 패키지 레퍼런스 매뉴얼입니다.                 │
 │ ▶ 📗 Avocet 표준 라이브러리 레퍼런스 (18개 모듈)            [avocet-stdlib]│                                               │
 │ ▶ 🛠 Avocet 공식 도구 매뉴얼 (CLI · LSP · MCP · MLIR)        [avocet-tools] │ [수록 현황]                                   │
-│ ▼ 📦 패키지: avocet-terminal (v0.1.0)                     [avocet-terminal]│  • 토픽 수 : 14개  │ 공개 심볼 : 128개        │
+│ ▼ 📦 패키지: terminal (v0.1.0)                     [terminal]│  • 토픽 수 : 14개  │ 공개 심볼 : 128개        │
 │     · 가이드: 빠른 시작 및 세션 런타임                                   ░ │  • 라이선스: Apache-2.0                       │
-│   > · 모듈: avocet_terminal.tui.app                                      ░ │                                               │
-│     · 모듈: avocet_terminal.tui.widget                                   ▼ │ [단축키] Space/Enter: 열기·접기 │ i: 심볼 색인│
+│   > · 모듈: terminal.tui.app                                      ░ │                                               │
+│     · 모듈: terminal.tui.widget                                   ▼ │ [단축키] Space/Enter: 열기·접기 │ i: 심볼 색인│
 └────────────────────────────────────────────────────────────────────────────┴───────────────────────────────────────────────┘
  ↑/↓: 이동 │ ←/→·Space/Enter: 접기·펼치기/열기 │ /: 목차 내 검색 │ ?: 전체 볼륨 검색 │ F5: 도움말 새로고침
 ```
 
-- **빈 상태(Empty State) 방어 처리**: 만약 탐색 경로에 `.avhc` 파일이 하나도 없을 경우 빈 화면이나 에러로 종료하지 않고, 탐색한 경로 목록과 함께 `avocet-tutor build-all-help` 또는 `--help-dir <DIR>` 사용법을 안내하는 복구 가이드를 TUI 화면에 표시합니다.
+- **빈 상태(Empty State) 방어 처리**: 만약 탐색 경로에 `.avhc` 파일이 하나도 없을 경우 빈 화면이나 에러로 종료하지 않고, 탐색한 경로 목록과 함께 `tutor build-all-help` 또는 `--help-dir <DIR>` 사용법을 안내하는 복구 가이드를 TUI 화면에 표시합니다.
 
 ### 5.3. 화면 2 — 컨텐츠 표시 화면 & 토글형 좌측 전체 개요 패널
 
@@ -321,7 +321,7 @@ pub fn read_text(path: str) -> Result<str, str>
 │   ● std.fs                      │ │     return fs.read_text(p)                                                            │░ │
 │   · std.path                    │ │ }                                                                                     │░ │
 │ ▶ 🛠 Avocet 공식 도구           │ └───────────────────────────────────────────────────────────────────────────────────────┘░ │
-│ ▶ 📦 avocet-terminal            │ 관련 항목: [→ std.path 경로 유틸리티]  [→ 언어 가이드: ? 에러 전파 연산자]               ▼ │
+│ ▶ 📦 terminal            │ 관련 항목: [→ std.path 경로 유틸리티]  [→ 언어 가이드: ? 에러 전파 연산자]               ▼ │
 └─────────────────────────────────┴────────────────────────────────────────────────────────────────────────────────────────────┘
  [/ 본문 검색]: PermissionDenied                                                            [1 / 2 일치]  [▲ 이전(N)] [▼ 다음(n)]
  ↑/↓·휠: 행 스크롤 │ PgUp/PgDn: 페이지 스크롤 │ [: 이전 │ ]: 다음 │ Esc/Bksp: 이전 화면 │ Home: 전체 목차
@@ -352,7 +352,7 @@ pub fn read_text(path: str) -> Result<str, str>
 ## 6. 소프트웨어 아키텍처 및 모듈 구성
 
 ```text
-avocet-tutor/
+tutor/
 ├── Avocet.toml
 ├── Avocet.lock
 ├── README.md
@@ -428,12 +428,12 @@ avocet-tutor/
 | :--- | :--- | :--- |
 | **패키지 & 매니페스트** | `Avocet.toml` & `Avocet.lock` 표준 명세, `avocet pkg` (`init`, `add`, `lock`, `tree`, `publish`) | `[package]`, `[dependencies]`(로컬/Git/레지스트리), `[native]`(`libs`, `include-dirs`, `lib-dirs`, `runtime-files` 전이적 링크), 멀티 패키지 워크스페이스 |
 | **검증 · 테스트 · 빌드 · 실행** | `avocet check`, `avocet test`, `avocet build`, `avocet run`, `avocet fmt`, `avocet doc`, `avocet spec` | `--dump-mir`, `--error-format ai-json`, `--filter`, Cranelift 디버그 vs LLVM `-O3` `--release`, `--target`, `--emit-obj`, `--fat`, `--strict-gpu`, `-I`/`-l`/`-L`, `fmt --check`, `doc --stdlib` 및 `llms.txt` 활용 |
-| **IDE · AI · 이종 컴파일러** | `avocet lsp`, `avocet mcp`, `avocet emit-mlir`, WASI 컴포넌트(`--emit-wit`), `avocet-tutor build-help` | 에디터별 LSP 3.17 설정, MCP(`stdio`/`http`) 5단계 자가 치유 프로토콜, MLIR 로워링(`--lower-scf`, `--lower-linalg`, `--simd`, `--gpu`, `--emit-ptx`/`--emit-nvvm`/`--emit-spirv`/`--emit-msl`), 사용자 패키지 `.avhc` 도움말 제작 가이드 |
+| **IDE · AI · 이종 컴파일러** | `avocet lsp`, `avocet mcp`, `avocet emit-mlir`, WASI 컴포넌트(`--emit-wit`), `tutor build-help` | 에디터별 LSP 3.17 설정, MCP(`stdio`/`http`) 5단계 자가 치유 프로토콜, MLIR 로워링(`--lower-scf`, `--lower-linalg`, `--simd`, `--gpu`, `--emit-ptx`/`--emit-nvvm`/`--emit-spirv`/`--emit-msl`), 사용자 패키지 `.avhc` 도움말 제작 가이드 |
 
 ### 7.4. 볼륨 4+ — 사용자 작성 패키지 매뉴얼 (`<user-pkg>.avhc`)
 
-- 첫 번째 실전 레퍼런스 사례로 현재 프로젝트의 의존 패키지인 **`avocet-terminal.avhc`** (`Avocet.toml` + `avocet doc` 심볼 + `docs/api-guide.md` 병합)를 빌드하여 기본 검증 볼륨으로 함께 활용합니다.
-- 사용자는 언제든 자신의 패키지에 대해 `avocet-tutor build-help <내-패키지-경로> -o ~/.avocet/help/<내-패키지>.avhc` 한 줄로 도움말 볼륨을 생성해 추가할 수 있습니다.
+- 첫 번째 실전 레퍼런스 사례로 현재 프로젝트의 의존 패키지인 **`terminal.avhc`** (`Avocet.toml` + `avocet doc` 심볼 + `docs/api-guide.md` 병합)를 빌드하여 기본 검증 볼륨으로 함께 활용합니다.
+- 사용자는 언제든 자신의 패키지에 대해 `tutor build-help <내-패키지-경로> -o ~/.avocet/help/<내-패키지>.avhc` 한 줄로 도움말 볼륨을 생성해 추가할 수 있습니다.
 
 ---
 
@@ -461,7 +461,7 @@ avocet-tutor/
 
 ### Phase 5 — 공식 외부 도움말 3대 볼륨 & 패키지 레퍼런스 구축
 
-- **목표**: `help-src/` 하위에 언어(`avocet-lang`), 표준 라이브러리 18개 모듈(`avocet-stdlib`), 공식 도구(`avocet-tools`) 원본 소스를 집필·검증하고 `help/*.avhc`로 빌드, 더불어 사용자 패키지 예시인 `avocet-terminal.avhc` 빌드 검증
+- **목표**: `help-src/` 하위에 언어(`avocet-lang`), 표준 라이브러리 18개 모듈(`avocet-stdlib`), 공식 도구(`avocet-tools`) 원본 소스를 집필·검증하고 `help/*.avhc`로 빌드, 더불어 사용자 패키지 예시인 `terminal.avhc` 빌드 검증
 - **완료 기준(DoD)**: 모든 예제 코드 문법 유효성 확인, 볼륨 내/볼륨 간 `avhelp://` 깨진 링크 0건(자동 링크 검증 테스트 통과)
 
 ### Phase 6 — 크로스 플랫폼 통합 검증 및 릴리즈 패키징
