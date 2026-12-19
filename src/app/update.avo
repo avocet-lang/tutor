@@ -8,6 +8,15 @@ use terminal.terminal as terminal_core
 use ui.menubar as menubar
 use ui.theme as theme
 
+fn go_home(current: mut state.AppState) {
+    current.screen_kind = "toc"
+    current.active_book_id = ""
+    current.active_topic_id = ""
+    current.scroll = 0
+    current.toc_cursor = 0
+    current.toc_scroll = 0
+}
+
 fn focus_menu(current: mut state.AppState) {
     let mut menu = current.menu
     menubar.focus(menu)
@@ -42,14 +51,22 @@ fn activate_menu(current: mut state.AppState) -> menubar.MenuAction? {
 fn apply_action(current: mut state.AppState, action: menubar.MenuAction) {
     match action {
         menubar.MenuAction.Home => {
-            current.scroll = 0
-            current.status_message = "목차 시작 위치로 이동했습니다."
+            go_home(current)
+            current.status_message = "전체 목차로 돌아왔습니다."
         }
         menubar.MenuAction.Back => {
             let mut stack = current.history
             match history.pop(stack) {
                 Some(entry) => {
-                    current.scroll = entry.scroll_row
+                    current.screen_kind = entry.screen_kind
+                    current.active_book_id = entry.book_id
+                    current.active_topic_id = entry.topic_id
+                    if entry.screen_kind == "toc" {
+                        current.toc_scroll = entry.scroll_row
+                        current.toc_cursor = entry.toc_cursor
+                    } else {
+                        current.scroll = entry.scroll_row
+                    }
                     current.status_message = "이전 위치로 돌아왔습니다."
                 }
                 none => {
@@ -131,25 +148,101 @@ fn handle_key(current: mut state.AppState, key: event.KeyEvent) {
             open_menu_dropdown(current)
         }
         event.KeyCode.Home => {
-            current.scroll = 0
+            go_home(current)
         }
         event.KeyCode.Up => {
-            current.scroll = (current.scroll - 1).max(0)
+            if current.screen_kind == "toc" {
+                current.toc_action = "move"
+                current.toc_delta = -1
+            } else {
+                current.scroll = (current.scroll - 1).max(0)
+            }
         }
         event.KeyCode.Down => {
-            current.scroll += 1
+            if current.screen_kind == "toc" {
+                current.toc_action = "move"
+                current.toc_delta = 1
+            } else {
+                current.scroll = (current.scroll + 1).min(current.content_max_scroll)
+            }
         }
         event.KeyCode.PageUp => {
-            current.scroll = (current.scroll - 20).max(0)
+            if current.screen_kind == "toc" {
+                current.toc_action = "move"
+                current.toc_delta = -(current.viewport_height - 6).max(1)
+            } else {
+                current.scroll = (current.scroll - 20).max(0)
+            }
         }
         event.KeyCode.PageDown => {
-            current.scroll += 20
+            if current.screen_kind == "toc" {
+                current.toc_action = "move"
+                current.toc_delta = (current.viewport_height - 6).max(1)
+            } else {
+                current.scroll = (current.scroll + 20).min(current.content_max_scroll)
+            }
+        }
+        event.KeyCode.Left => {
+            if current.screen_kind == "toc" {
+                current.toc_action = "left"
+            }
+        }
+        event.KeyCode.Right => {
+            if current.screen_kind == "toc" {
+                current.toc_action = "right"
+            }
+        }
+        event.KeyCode.Enter => {
+            if current.screen_kind == "toc" {
+                current.toc_action = "activate"
+            }
+        }
+        event.KeyCode.Char(" ") => {
+            if current.screen_kind == "toc" {
+                current.toc_action = "activate"
+            }
+        }
+        event.KeyCode.Char("j") => {
+            if current.screen_kind == "toc" {
+                current.toc_action = "move"
+                current.toc_delta = 1
+            } else {
+                current.scroll = (current.scroll + 1).min(current.content_max_scroll)
+            }
+        }
+        event.KeyCode.Char("k") => {
+            if current.screen_kind == "toc" {
+                current.toc_action = "move"
+                current.toc_delta = -1
+            } else {
+                current.scroll = (current.scroll - 1).max(0)
+            }
+        }
+        event.KeyCode.Char("e") => {
+            if current.screen_kind == "toc" {
+                current.toc_action = "expand-all"
+            }
+        }
+        event.KeyCode.Char("E") => {
+            if current.screen_kind == "toc" {
+                current.toc_action = "collapse-all"
+                current.toc_cursor = 0
+                current.toc_scroll = 0
+            }
         }
         event.KeyCode.Esc => {
             let mut stack = current.history
             match history.pop(stack) {
                 Some(entry) => {
-                    current.scroll = entry.scroll_row
+                    current.screen_kind = entry.screen_kind
+                    current.active_book_id = entry.book_id
+                    current.active_topic_id = entry.topic_id
+                    if entry.screen_kind == "toc" {
+                        current.toc_scroll = entry.scroll_row
+                        current.toc_cursor = entry.toc_cursor
+                    } else {
+                        current.scroll = entry.scroll_row
+                    }
                 }
                 none => {
                     current.status_message = "이전 화면이 없습니다. m/F10으로 메뉴를 여세요."
@@ -161,7 +254,15 @@ fn handle_key(current: mut state.AppState, key: event.KeyEvent) {
             let mut stack = current.history
             match history.pop(stack) {
                 Some(entry) => {
-                    current.scroll = entry.scroll_row
+                    current.screen_kind = entry.screen_kind
+                    current.active_book_id = entry.book_id
+                    current.active_topic_id = entry.topic_id
+                    if entry.screen_kind == "toc" {
+                        current.toc_scroll = entry.scroll_row
+                        current.toc_cursor = entry.toc_cursor
+                    } else {
+                        current.scroll = entry.scroll_row
+                    }
                 }
                 none => {
                     current.status_message = "이전 화면이 없습니다."
@@ -181,7 +282,38 @@ fn handle_mouse(current: mut state.AppState, mouse: event.MouseEvent) {
             current.menu = menu
             match action {
                 Some(action) => apply_action(current, action)
-                none => {}
+                none => {
+                    let tree_width = if current.viewport_width >= 100 {
+                        current.viewport_width - current.viewport_width * 34 / 100 - 1
+                    } else {
+                        current.viewport_width
+                    }
+                    if not current.menu.focused and current.screen_kind == "toc" and mouse.position.col < tree_width and mouse.position.row >= 4 and mouse.position.row < current.viewport_height - 1 {
+                        let index = current.toc_scroll + mouse.position.row - 4
+                        current.toc_cursor = index
+                        current.toc_action = if mouse.click_count >= 2 {
+                            "activate"
+                        } else {
+                            "select"
+                        }
+                    }
+                }
+            }
+        }
+        event.MouseEventKind.ScrollUp => {
+            if current.screen_kind == "toc" {
+                current.toc_action = "move"
+                current.toc_delta = -3
+            } else {
+                current.scroll = (current.scroll - 3).max(0)
+            }
+        }
+        event.MouseEventKind.ScrollDown => {
+            if current.screen_kind == "toc" {
+                current.toc_action = "move"
+                current.toc_delta = 3
+            } else {
+                current.scroll = (current.scroll + 3).min(current.content_max_scroll)
             }
         }
         _ => {}
@@ -207,13 +339,14 @@ test "menu focus navigates, activates theme, and quit stops the app" {
     let mut current = state.initial(caps)
     current = update(current, msg.Msg.Key(event.KeyEvent { code: event.KeyCode.Function(10) }))
     assert current.menu.focused
+    assert current.menu.dropdown_open
     current = update(current, msg.Msg.Key(event.KeyEvent { code: event.KeyCode.Right }))
     assert current.menu.selected == 1
+    assert current.menu.dropdown_open
     current = update(current, msg.Msg.Key(event.KeyEvent { code: event.KeyCode.Char("m") }))
     assert not current.menu.focused
     current.menu.selected = 8
     current = update(current, msg.Msg.Key(event.KeyEvent { code: event.KeyCode.Function(10) }))
-    current = update(current, msg.Msg.Key(event.KeyEvent { code: event.KeyCode.Enter }))
     current = update(current, msg.Msg.Key(event.KeyEvent { code: event.KeyCode.Enter }))
     assert current.theme.name == "Ansi256"
     current.menu.selected = 10
@@ -229,6 +362,7 @@ test "F5 requests volume reload and page navigation clamps at document start" {
     current = update(current, msg.Msg.Key(event.KeyEvent { code: event.KeyCode.Function(5) }))
     assert current.refresh_requested
     current.refresh_requested = false
+    current.screen_kind = "reader"
     current.scroll = 3
     current = update(current, msg.Msg.Key(event.KeyEvent { code: event.KeyCode.PageUp }))
     assert current.scroll == 0
@@ -240,4 +374,45 @@ test "resize updates the dimensions used for mouse hit testing" {
     let resized = update(current, msg.Msg.Resize(geometry.Size { cols: 100, rows: 30 }))
     assert resized.viewport_width == 100
     assert resized.viewport_height == 30
+}
+
+test "TOC navigation keys request selection, activation, expansion, and home" {
+    let caps = terminal_core.Capabilities { platform: terminal_core.Platform.Windows, is_tty: true, color_support: terminal_core.ColorSupport.TrueColor, supports_mouse: true, supports_bracketed_paste: true, supports_focus_events: false, supports_enhanced_keyboard: false, supports_synchronized_output: false, supports_osc52: false }
+    let mut current = state.initial(caps)
+    current.screen_kind = "reader"
+    current = update(current, msg.Msg.Key(event.KeyEvent { code: event.KeyCode.Home }))
+    assert current.screen_kind == "toc"
+    current = update(current, msg.Msg.Key(event.KeyEvent { code: event.KeyCode.Down }))
+    assert current.toc_action == "move"
+    assert current.toc_delta == 1
+    current.toc_action = ""
+    current = update(current, msg.Msg.Key(event.KeyEvent { code: event.KeyCode.Right }))
+    assert current.toc_action == "right"
+    current.toc_action = ""
+    current = update(current, msg.Msg.Key(event.KeyEvent { code: event.KeyCode.Enter }))
+    assert current.toc_action == "activate"
+    current.toc_action = ""
+    current.viewport_width = 120
+    current.viewport_height = 30
+    current = update(current, msg.Msg.Mouse(event.MouseEvent { kind: event.MouseEventKind.Down(event.MouseButton.Left), position: geometry.position(3, 5) }))
+    assert current.toc_action == "select"
+    assert current.toc_cursor == 1
+    current.toc_action = ""
+    current = update(current, msg.Msg.Mouse(event.MouseEvent { kind: event.MouseEventKind.Down(event.MouseButton.Left), position: geometry.position(3, 5), click_count: 2 }))
+    assert current.toc_action == "activate"
+}
+
+test "reader page scrolling clamps at the end and pages up immediately" {
+    let caps = terminal_core.Capabilities { platform: terminal_core.Platform.Windows, is_tty: true, color_support: terminal_core.ColorSupport.TrueColor, supports_mouse: true, supports_bracketed_paste: true, supports_focus_events: false, supports_enhanced_keyboard: false, supports_synchronized_output: false, supports_osc52: false }
+    let mut current = state.initial(caps)
+    current.screen_kind = "reader"
+    current.content_max_scroll = 25
+    current = update(current, msg.Msg.Key(event.KeyEvent { code: event.KeyCode.PageDown }))
+    assert current.scroll == 20
+    current = update(current, msg.Msg.Key(event.KeyEvent { code: event.KeyCode.PageDown }))
+    assert current.scroll == 25
+    current = update(current, msg.Msg.Key(event.KeyEvent { code: event.KeyCode.PageDown }))
+    assert current.scroll == 25
+    current = update(current, msg.Msg.Key(event.KeyEvent { code: event.KeyCode.PageUp }))
+    assert current.scroll == 5
 }

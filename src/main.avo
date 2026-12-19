@@ -5,9 +5,11 @@ use format.md_compiler as md_compiler
 use format.schema as schema
 use catalog.collection as collection
 use catalog.discovery as discovery
+use catalog.history as history
 use app.msg as msg
 use app.state as app_state
 use app.update as app_update
+use app.tui_session as tui_session
 use std.env
 use std.fs
 use std.path
@@ -19,6 +21,7 @@ use terminal.tui.app as app
 use terminal.tui.buffer as buffer
 use ui.menubar as menubar
 use ui.theme as theme
+use ui.toc_view as toc_view
 
 fn usage() {
     println("Tutor — Avocet help reader and source compiler")
@@ -71,100 +74,292 @@ fn append_block_text(document: str, block: schema.BlockRecord) -> str {
     return next
 }
 
-fn append_book_text(document: str, book: schema.HelpBookFile) -> str {
-    let mut next = document + "\n\n# " + book.title + " ({book.version})\n\n"
-    for topic in book.topics {
-        next = next + "\n## " + topic.title + "\n"
-        if not topic.number.is_empty() {
-            next = next + topic.number + "\n"
-        }
-        if not topic.summary.is_empty() {
-            next = next + topic.summary + "\n"
-        }
-        next = next + "\n"
-        for block in book.blocks {
-            if block.topic_id == topic.id {
-                next = append_block_text(next, block)
+fn topic_document(mounted: collection.HelpCollection, book_id: str, topic_id: str) -> str {
+    let mut document = ""
+    for volume in mounted.volumes {
+        if volume.book.book_id == book_id {
+            for block in volume.book.blocks {
+                if block.topic_id == topic_id {
+                    document = append_block_text(document, block)
+                }
             }
         }
     }
-    return next
+    return document
 }
 
-fn document_for_args(args: [str]) -> Result<str, schema.HelpFormatError> {
-    let discovered = discovery.discover_volumes(args)?
-    let mounted = collection.mount(discovered.volumes)
-    let mut document = ""
-    if mounted.volumes.is_empty() {
-        document = "No help volumes were found.\n\nSearched directories:\n"
-        for directory in discovered.scanned_dirs {
-            document = document + "  • " + directory + "\n"
-        }
-        document = document + "\nUse --open <book.avhc>, --help-dir <DIR>, or tutor build-all-help."
-    } else {
-        for volume in mounted.volumes {
-            document = append_book_text(document, volume.book)
+fn topic_title(mounted: collection.HelpCollection, book_id: str, topic_id: str) -> str {
+    for volume in mounted.volumes {
+        if volume.book.book_id == book_id {
+            for topic in volume.book.topics {
+                if topic.id == topic_id {
+                    return topic.title
+                }
+            }
         }
     }
-    return Ok(document)
+    return ""
 }
 
-fn render_reader(document: str, state: app_state.AppState, session: mut app.Session) -> Result<(), terminal_error.TerminalError> {
-    let mut frame = app.new_frame(session)
+fn max_scroll(total_lines: i64, visible_lines: i64) -> i64 {
+    return (total_lines - visible_lines).max(0)
+}
+
+fn clamp_scroll(scroll: i64, maximum: i64) -> i64 {
+    return scroll.max(0).min(maximum)
+}
+
+fn catalog_for_args(args: [str]) -> Result<(collection.HelpCollection, [str]), schema.HelpFormatError> {
+    let discovered = discovery.discover_volumes(args)?
+    let mounted = collection.mount(discovered.volumes)
+    return Ok((mounted, discovered.scanned_dirs))
+}
+
+fn render_reader(state: app_state.AppState, mounted: collection.HelpCollection, session: mut tui_session.Session) -> Result<(), terminal_error.TerminalError> {
+    let mut frame = tui_session.new_frame(session)
     let area: geometry.Rect = frame.area
     let mut buf = frame.buffer
     buffer.clear(buf)
-    let width: i64 = (area.width - 2).max(0)
     menubar.render(buf, state.menu, state.theme, area.width, area.height)
-    if area.height > 2 {
-        let _ = buffer.write_styled(buf, 1, 2, "Tutor — Help Reader", state.theme.title, width)
-    }
-    if area.height > 3 {
-        let _ = buffer.write_styled(buf, 1, 3, "↑/↓ 스크롤 · m/F10 메뉴 · Enter 실행 · F5 새로고침 · q 종료", state.theme.muted, width)
-    }
-    let lines = buffer.wrap_text(document, (area.width - 4).max(1))
-    let mut row = 4
-    let mut index = state.scroll
-    while index < lines.len and row < area.height - 1 {
-        let _ = buffer.write_styled(buf, 2, row, lines[index], state.theme.base, (area.width - 4).max(0))
-        row += 1
-        index += 1
-    }
-    if area.height > 0 {
-        let status = if state.status_message.is_empty() {
-            "? 전체 검색 · i 색인 · B 북마크 · F1 도움말"
-        } else {
-            state.status_message
+    if state.screen_kind == "toc" {
+        toc_view.render(buf, state, mounted, area.width, area.height)
+    } else {
+        let width: i64 = (area.width - 2).max(0)
+        let title = topic_title(mounted, state.active_book_id, state.active_topic_id)
+        if area.height > 2 {
+            let _ = buffer.write_styled(buf, 1, 2, title, state.theme.title, width)
         }
-        let _ = buffer.write_styled(buf, 1, area.height - 1, status, state.theme.status, width)
+        let lines = state.content_lines
+        let mut row = 4
+        let visible_lines = (area.height - 5).max(0)
+        let mut index = clamp_scroll(state.scroll, state.content_max_scroll)
+        while index < lines.len and row < area.height - 1 {
+            let _ = buffer.write_styled(buf, 2, row, lines[index], state.theme.base, (area.width - 4).max(0))
+            row += 1
+            index += 1
+        }
+        if visible_lines > 0 and area.width > 0 and not lines.is_empty() {
+            let thumb_size = if lines.len <= visible_lines {
+                visible_lines
+            } else {
+                (visible_lines * visible_lines / lines.len).max(1)
+            }
+            let thumb_top = if state.content_max_scroll > 0 {
+                ((visible_lines - thumb_size) * state.scroll / state.content_max_scroll).max(0)
+            } else {
+                0
+            }
+            let mut track_row = 0
+            while track_row < visible_lines {
+                let glyph = if track_row >= thumb_top and track_row < thumb_top + thumb_size {
+                    "█"
+                } else {
+                    "│"
+                }
+                let glyph_style = if glyph == "█" {
+                    state.theme.accent
+                } else {
+                    state.theme.muted
+                }
+                let _ = buffer.write_styled(buf, area.width - 1, 4 + track_row, glyph, glyph_style, 1)
+                track_row += 1
+            }
+        }
+        if area.height > 0 {
+            let status = if state.status_message.is_empty() {
+                "Esc/Backspace: 이전 · Home: 전체 목차 · F5: 새로고침"
+            } else {
+                state.status_message
+            }
+            let _ = buffer.write_styled(buf, 1, area.height - 1, status, state.theme.status, width)
+        }
     }
     frame.buffer = buf
-    return app.render_frame(session, frame)
+    return tui_session.render_frame(session, frame)
 }
 
-fn run_reader(document: str, args: [str]) -> Result<(), terminal_error.TerminalError> {
-    let mut active_document = document
+fn run_reader(initial_catalog: collection.HelpCollection, scanned_dirs: [str], args: [str]) -> Result<(), terminal_error.TerminalError> {
     let caps = terminal_core.capabilities()
     let config = app.AppConfig { alternate_screen: true, mouse_capture: true, bracketed_paste: true, focus_events: true, enhanced_keyboard: caps.supports_enhanced_keyboard }
-    let mut session = app.begin(config)?
-    defer app.end(session)
-    let area = app.area(session)
+    let mut session = tui_session.begin(config)?
+    defer tui_session.end(session)
+    let area = tui_session.area(session)
+    let mut mounted = initial_catalog
     let mut state = app_state.initial(caps)
+    state.scanned_dirs = scanned_dirs
     state.viewport_width = area.width
     state.viewport_height = area.height
     while state.running {
-        render_reader(active_document, state, session)?
-        match app.next_event(session)? {
+        render_reader(state, mounted, session)?
+        match tui_session.next_event(session)? {
             Some(ev) => {
                 state = app_update.update(state, msg.from_event(ev))
+                match ev {
+                    event.Event.Resize(_) => {
+                        let rows = collection.visible_rows(mounted)
+                        if not rows.is_empty() {
+                            state.toc_cursor = state.toc_cursor.min(rows.len - 1)
+                            let visible = (state.viewport_height - 6).max(1)
+                            let max_scroll = (rows.len - visible).max(0)
+                            state.toc_scroll = state.toc_scroll.min(max_scroll)
+                            if state.toc_cursor < state.toc_scroll {
+                                state.toc_scroll = state.toc_cursor
+                            } else if state.toc_cursor >= state.toc_scroll + visible {
+                                state.toc_scroll = state.toc_cursor - visible + 1
+                            }
+                        } else {
+                            state.toc_cursor = 0
+                            state.toc_scroll = 0
+                        }
+                        if state.screen_kind == "reader" {
+                            let wrap_width = (state.viewport_width - 4).max(1)
+                            if state.content_wrap_width != wrap_width {
+                                let document = topic_document(mounted, state.active_book_id, state.active_topic_id)
+                                state.content_lines = buffer.wrap_text(document, wrap_width)
+                                state.content_wrap_width = wrap_width
+                            }
+                            let visible = (state.viewport_height - 5).max(0)
+                            state.content_max_scroll = max_scroll(state.content_lines.len, visible)
+                            state.scroll = clamp_scroll(state.scroll, state.content_max_scroll)
+                        }
+                    }
+                    _ => {}
+                }
+                if state.toc_action == "activate" {
+                    match collection.visible_row_at(mounted, state.toc_cursor) {
+                        Some(selected) => {
+                            if selected.has_children {
+                                let mut catalog = mounted
+                                if selected.row_kind == "volume" {
+                                    collection.toggle_volume(catalog, selected.book_id)
+                                } else {
+                                    collection.toggle_node(catalog, selected.book_id, selected.node_id)
+                                }
+                                mounted = catalog
+                            } else if not selected.topic_id.is_empty() {
+                                let mut stack = state.history
+                                history.push(stack, history.HistoryEntry { screen_kind: "toc", book_id: "", topic_id: "", scroll_row: state.toc_scroll, toc_cursor: state.toc_cursor })
+                                state.history = stack
+                                state.screen_kind = "reader"
+                                state.active_book_id = selected.book_id
+                                state.active_topic_id = selected.topic_id
+                                state.scroll = 0
+                                let document = topic_document(mounted, state.active_book_id, state.active_topic_id)
+                                state.content_wrap_width = (state.viewport_width - 4).max(1)
+                                state.content_lines = buffer.wrap_text(document, state.content_wrap_width)
+                                state.content_max_scroll = max_scroll(state.content_lines.len, (state.viewport_height - 5).max(0))
+                            }
+                        }
+                        none => {}
+                    }
+                }
+                if state.toc_action == "move" {
+                    let rows = collection.visible_rows(mounted)
+                    if not rows.is_empty() {
+                        state.toc_cursor = (state.toc_cursor + state.toc_delta).max(0).min(rows.len - 1)
+                        let visible = (state.viewport_height - 6).max(1)
+                        if state.toc_cursor < state.toc_scroll {
+                            state.toc_scroll = state.toc_cursor
+                        }
+                        if state.toc_cursor >= state.toc_scroll + visible {
+                            state.toc_scroll = state.toc_cursor - visible + 1
+                        }
+                        state.toc_scroll = state.toc_scroll.min((rows.len - visible).max(0))
+                    }
+                } else if state.toc_action == "left" {
+                    match collection.visible_row_at(mounted, state.toc_cursor) {
+                        Some(selected) => {
+                            if selected.has_children and selected.expanded {
+                                let mut catalog = mounted
+                                if selected.row_kind == "volume" {
+                                    collection.toggle_volume(catalog, selected.book_id)
+                                } else {
+                                    collection.toggle_node(catalog, selected.book_id, selected.node_id)
+                                }
+                                mounted = catalog
+                            } else {
+                                let mut parent_index = state.toc_cursor - 1
+                                let mut found_parent = false
+                                while parent_index >= 0 and not found_parent {
+                                    match collection.visible_row_at(mounted, parent_index) {
+                                        Some(candidate) => {
+                                            if candidate.book_id == selected.book_id and candidate.depth < selected.depth {
+                                                state.toc_cursor = parent_index
+                                                found_parent = true
+                                            }
+                                        }
+                                        none => {}
+                                    }
+                                    parent_index -= 1
+                                }
+                            }
+                        }
+                        none => {}
+                    }
+                } else if state.toc_action == "right" {
+                    match collection.visible_row_at(mounted, state.toc_cursor) {
+                        Some(selected) => {
+                            if selected.has_children and not selected.expanded {
+                                let mut catalog = mounted
+                                if selected.row_kind == "volume" {
+                                    collection.toggle_volume(catalog, selected.book_id)
+                                } else {
+                                    collection.toggle_node(catalog, selected.book_id, selected.node_id)
+                                }
+                                mounted = catalog
+                            } else if selected.has_children {
+                                match collection.visible_row_at(mounted, state.toc_cursor + 1) {
+                                    Some(child) => {
+                                        if child.depth > selected.depth {
+                                            state.toc_cursor += 1
+                                        }
+                                    }
+                                    none => {}
+                                }
+                            }
+                        }
+                        none => {}
+                    }
+                } else if state.toc_action == "expand-all" {
+                    let mut catalog = mounted
+                    collection.expand_all(catalog)
+                    mounted = catalog
+                } else if state.toc_action == "collapse-all" {
+                    let mut catalog = mounted
+                    collection.collapse_all(catalog)
+                    mounted = catalog
+                    state.toc_cursor = 0
+                    state.toc_scroll = 0
+                }
+                state.toc_action = ""
                 if state.refresh_requested {
                     let previous_scroll = state.scroll
                     state.refresh_requested = false
-                    match document_for_args(args) {
-                        Ok(refreshed) => {
-                            active_document = refreshed
-                            let lines = buffer.wrap_text(active_document, (state.viewport_width - 4).max(1))
-                            state.scroll = previous_scroll.min((lines.len - 1).max(0))
+                    match catalog_for_args(args) {
+                        Ok((refreshed, directories)) => {
+                            mounted = refreshed
+                            state.scanned_dirs = directories
+                            let current = history.HistoryEntry { screen_kind: state.screen_kind, book_id: state.active_book_id, topic_id: state.active_topic_id, scroll_row: state.scroll, toc_cursor: state.toc_cursor }
+                            let restored = history.preserve_after_reload(current, mounted)
+                            state.screen_kind = restored.screen_kind
+                            state.active_book_id = restored.book_id
+                            state.active_topic_id = restored.topic_id
+                            state.scroll = restored.scroll_row
+                            let rows = collection.visible_rows(mounted)
+                            state.toc_cursor = state.toc_cursor.min((rows.len - 1).max(0))
+                            state.toc_scroll = state.toc_scroll.min(state.toc_cursor)
+                            if state.screen_kind == "reader" {
+                                let document = topic_document(mounted, state.active_book_id, state.active_topic_id)
+                                state.content_wrap_width = (state.viewport_width - 4).max(1)
+                                state.content_lines = buffer.wrap_text(document, state.content_wrap_width)
+                                state.content_max_scroll = max_scroll(state.content_lines.len, (state.viewport_height - 5).max(0))
+                                state.scroll = clamp_scroll(previous_scroll, state.content_max_scroll)
+                            } else {
+                                state.content_lines = []
+                                state.content_wrap_width = 0
+                                state.content_max_scroll = 0
+                                state.scroll = 0
+                            }
                             state.status_message = "도움말 볼륨을 다시 읽었습니다."
                         }
                         Err(err) => {
@@ -284,18 +479,26 @@ pub fn main() -> i32 {
         return build_all_help(args)
     }
 
-    let document = match document_for_args(args) {
+    let (mounted, scanned_dirs) = match catalog_for_args(args) {
         Ok(value) => value
         Err(err) => {
             std.io.eprintln("tutor: {err}")
             return 1
         }
     }
-    match run_reader(document, args) {
+    match run_reader(mounted, scanned_dirs, args) {
         Ok(_) => return 0
         Err(err) => {
             std.io.eprintln("tutor: failed to start help reader: {err}")
             return 1
         }
     }
+}
+
+test "reader scroll stays inside the resized viewport range" {
+    assert max_scroll(30, 20) == 10
+    assert clamp_scroll(18, 10) == 10
+    assert clamp_scroll(18, 20) == 18
+    assert clamp_scroll(4, 0) == 0
+    assert clamp_scroll(-2, 20) == 0
 }

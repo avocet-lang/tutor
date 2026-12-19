@@ -15,6 +15,7 @@ pub struct VisibleTocRow {
     pub title: str
     pub topic_id: str
     pub has_children: bool
+    pub expanded: bool
 }
 
 pub struct TopicLocation {
@@ -161,7 +162,7 @@ pub fn visible_rows(collection: HelpCollection) -> [VisibleTocRow] {
     while volume_index < collection.volumes.len {
         let volume = collection.volumes[volume_index]
         let book_id = volume.book.book_id
-        rows.push(VisibleTocRow { row_kind: "volume", depth: 0, book_id: book_id, node_id: "", title: volume.book.title, topic_id: "", has_children: not volume.book.toc_nodes.is_empty() })
+        rows.push(VisibleTocRow { row_kind: "volume", depth: 0, book_id: book_id, node_id: "", title: volume.book.title, topic_id: "", has_children: not volume.book.toc_nodes.is_empty(), expanded: is_expanded(collection, volume_key(book_id)) })
         if is_expanded(collection, volume_key(book_id)) {
             let roots = ordered_children(volume.book, "")
             let mut pending_indexes: [i64] = []
@@ -180,7 +181,7 @@ pub fn visible_rows(collection: HelpCollection) -> [VisibleTocRow] {
                 pending_depths = pending_depths.slice(0, last)
                 let node = volume.book.toc_nodes[node_index]
                 let children = node_has_children(volume.book, node.id)
-                rows.push(VisibleTocRow { row_kind: "node", depth: depth, book_id: book_id, node_id: node.id, title: node.title, topic_id: node.topic_id, has_children: children })
+                rows.push(VisibleTocRow { row_kind: "node", depth: depth, book_id: book_id, node_id: node.id, title: node.title, topic_id: node.topic_id, has_children: children, expanded: is_expanded(collection, node_key(book_id, node.id)) })
                 if children and is_expanded(collection, node_key(book_id, node.id)) {
                     let child_indexes = ordered_children(volume.book, node.id)
                     let mut child_pos = child_indexes.len
@@ -195,6 +196,14 @@ pub fn visible_rows(collection: HelpCollection) -> [VisibleTocRow] {
         volume_index += 1
     }
     return rows
+}
+
+pub fn visible_row_at(collection: HelpCollection, index: i64) -> VisibleTocRow? {
+    let rows = visible_rows(collection)
+    if index < 0 or index >= rows.len {
+        return none
+    }
+    return Some(rows[index])
 }
 
 fn toggle_key(collection: mut HelpCollection, key: str) {
@@ -219,6 +228,22 @@ pub fn toggle_volume(collection: mut HelpCollection, book_id: str) {
 
 pub fn toggle_node(collection: mut HelpCollection, book_id: str, node_id: str) {
     toggle_key(collection, node_key(book_id, node_id))
+}
+
+pub fn expand_all(collection: mut HelpCollection) {
+    let mut keys: [str] = []
+    for volume in collection.volumes {
+        let book_id = volume.book.book_id
+        keys = add_expanded_key(keys, volume_key(book_id))
+        for node in volume.book.toc_nodes {
+            keys = add_expanded_key(keys, node_key(book_id, node.id))
+        }
+    }
+    collection.expanded_keys = keys
+}
+
+pub fn collapse_all(collection: mut HelpCollection) {
+    collection.expanded_keys = []
 }
 
 pub fn find_topic(collection: HelpCollection, book_id: str, topic_id: str) -> TopicLocation? {
@@ -269,4 +294,28 @@ test "collection expansion toggles hide descendants and topic lookup survives mo
     }
     toggle_volume(collection, "lang")
     assert visible_rows(collection).len == 2
+}
+
+test "expand all, collapse all, and visible row lookup handle boundaries" {
+    let mut mounted = mount(sample_collection_volumes())
+    expand_all(mounted)
+    let expanded = visible_rows(mounted)
+    assert expanded.len == 5
+    match visible_row_at(mounted, 3) {
+        Some(row) => {
+            assert row.node_id == "topic"
+            assert row.depth == 2
+        }
+        none => {
+            assert false
+        }
+    }
+    match visible_row_at(mounted, -1) {
+        Some(_) => {
+            assert false
+        }
+        none => {}
+    }
+    collapse_all(mounted)
+    assert visible_rows(mounted).len == 2
 }

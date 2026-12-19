@@ -1,0 +1,200 @@
+// Integrated table of contents home view, preview panel, and empty state.
+use catalog.collection as collection
+use catalog.discovery as discovery
+use format.schema as schema
+use terminal.geometry as geometry
+use terminal.tui.buffer as buffer
+use app.state as app_state
+use ui.theme as theme
+
+fn category_label(category: str) -> str {
+    if category == schema.CATEGORY_LANGUAGE {
+        return "언어"
+    }
+    if category == schema.CATEGORY_STDLIB {
+        return "표준 라이브러리"
+    }
+    if category == schema.CATEGORY_TOOLING {
+        return "도구"
+    }
+    return "패키지"
+}
+
+fn volume_for(collection: collection.HelpCollection, book_id: str) -> discovery.DiscoveredVolume? {
+    for volume in collection.volumes {
+        if volume.book.book_id == book_id {
+            return Some(volume)
+        }
+    }
+    return none
+}
+
+pub fn render(buf: mut buffer.Buffer, state: app_state.AppState, mounted: collection.HelpCollection, width: i64, height: i64) {
+    if width <= 0 or height <= 0 {
+        return
+    }
+    let palette = state.theme
+    let body_y = 2
+    let body_h = (height - body_y - 1).max(0)
+    if body_h <= 0 {
+        return
+    }
+    if mounted.volumes.is_empty() {
+        let _ = buffer.write_styled(buf, 2, body_y, "도움말 볼륨을 찾지 못했습니다", palette.title, width - 4)
+        let _ = buffer.write_styled(buf, 2, body_y + 2, "다음 경로를 검색했습니다:", palette.base, width - 4)
+        let mut y = body_y + 3
+        if state.scanned_dirs.is_empty() {
+            let _ = buffer.write_styled(buf, 4, y, "(검색 경로 없음)", palette.muted, width - 6)
+            y += 1
+        } else {
+            for directory in state.scanned_dirs {
+                if y < height - 4 {
+                    let _ = buffer.write_styled(buf, 4, y, "• {directory}", palette.muted, width - 6)
+                    y += 1
+                }
+            }
+        }
+        y += 1
+        if y < height - 1 {
+            let _ = buffer.write_styled(buf, 2, y, "avocet run -- build-all-help", palette.accent, width - 4)
+            y += 1
+        }
+        if y < height - 1 {
+            let _ = buffer.write_styled(buf, 2, y, "또는 tutor --open <book.avhc> / --help-dir <DIR> 로 볼륨을 지정하세요.", palette.base, width - 4)
+        }
+        let status = if state.status_message.is_empty() {
+            "F5 다시 읽기 · q 종료"
+        } else {
+            state.status_message
+        }
+        let _ = buffer.write_styled(buf, 1, height - 1, status, palette.status, width - 2)
+        return
+    }
+    let rows = collection.visible_rows(mounted)
+    let preview = width >= 100
+    let panel_width = if preview {
+        (width * 34 / 100).max(32)
+    } else {
+        0
+    }
+    let tree_width = width - panel_width - if preview {
+        1
+    } else {
+        0
+    }
+    let _ = buffer.write_styled(buf, 1, body_y, "전체 도움말 목차 ({mounted.volumes.len}개 볼륨)", palette.title, (tree_width - 2).max(0))
+    if preview {
+        let _ = buffer.write_styled(buf, tree_width, body_y, "│", palette.muted, 1)
+    }
+    let list_y = body_y + 2
+    let list_height = (body_h - 3).max(0)
+    let max_scroll = (rows.len - list_height).max(0)
+    let offset = state.toc_scroll.min(max_scroll)
+    let mut row_index = offset
+    let mut screen_row = 0
+    while row_index < rows.len and screen_row < list_height {
+        match collection.visible_row_at(mounted, row_index) {
+            Some(row) => {
+                let y = list_y + screen_row
+                let selected = row_index == state.toc_cursor
+                let text_style = if selected {
+                    palette.selected
+                } else if row.row_kind == "volume" {
+                    palette.accent
+                } else {
+                    palette.base
+                }
+                let marker = if row.has_children {
+                    if row.expanded {
+                        "▼"
+                    } else {
+                        "▶"
+                    }
+                } else {
+                    "•"
+                }
+                let label = if row.row_kind == "volume" {
+                    match volume_for(mounted, row.book_id) {
+                        Some(volume) => "[{category_label(volume.book.category)}] {row.title}"
+                        none => row.title
+                    }
+                } else {
+                    row.title
+                }
+                let mut guide = ""
+                let mut level = 0
+                while level < row.depth {
+                    guide = guide + "│ "
+                    level += 1
+                }
+                let line = "{guide}{marker} {label}"
+                if selected {
+                    buffer.fill_rect(buf, geometry.rect(0, y, (tree_width - 1).max(0), 1), " ", palette.selected)
+                }
+                let _ = buffer.write_styled(buf, 1, y, line, text_style, (tree_width - 3).max(0))
+                if preview {
+                    let _ = buffer.write_styled(buf, tree_width, y, "│", palette.muted, 1)
+                }
+            }
+            none => {}
+        }
+        row_index += 1
+        screen_row += 1
+    }
+    if list_height > 0 and rows.len > list_height {
+        let track_x = tree_width - 1
+        let thumb_size = (list_height * list_height / rows.len).max(1)
+        let thumb_y = (list_height - thumb_size) * offset / max_scroll.max(1)
+        let mut y = 0
+        while y < list_height {
+            let glyph = if y >= thumb_y and y < thumb_y + thumb_size {
+                "█"
+            } else {
+                "│"
+            }
+            let st = if glyph == "█" {
+                palette.accent
+            } else {
+                palette.muted
+            }
+            let _ = buffer.write_styled(buf, track_x, list_y + y, glyph, st, 1)
+            y += 1
+        }
+    }
+    if preview {
+        let _ = buffer.write_styled(buf, tree_width, body_y, "│", palette.muted, 1)
+        let _ = buffer.write_styled(buf, tree_width + 2, body_y + 1, "선택 항목 미리보기", palette.title, panel_width - 2)
+        match collection.visible_row_at(mounted, state.toc_cursor) {
+            Some(row) => {
+                match volume_for(mounted, row.book_id) {
+                    Some(volume) => {
+                        let book = volume.book
+                        let panel_x = tree_width + 2
+                        let panel_w = panel_width - 2
+                        let mut y = body_y + 3
+                        let _ = buffer.write_styled(buf, panel_x, y, "[{category_label(book.category)}] {book.title}", palette.accent, panel_w)
+                        y += 2
+                        let _ = buffer.write_styled(buf, panel_x, y, "버전: {book.version}", palette.muted, panel_w)
+                        y += 1
+                        let _ = buffer.write_styled(buf, panel_x, y, "경로: {volume.path}", palette.muted, panel_w)
+                        y += 1
+                        let _ = buffer.write_styled(buf, panel_x, y, "토픽 {book.topics.len}개 · 심볼 {book.symbols.len}개", palette.muted, panel_w)
+                        y += 2
+                        if row.topic_id.is_empty() {
+                            let _ = buffer.write_styled(buf, panel_x, y, book.description, palette.base, panel_w)
+                        } else {
+                            for topic in book.topics {
+                                if topic.id == row.topic_id {
+                                    let _ = buffer.write_styled(buf, panel_x, y, topic.summary, palette.base, panel_w)
+                                }
+                            }
+                        }
+                    }
+                    none => {}
+                }
+            }
+            none => {}
+        }
+    }
+    let _ = buffer.write_styled(buf, 1, height - 1, "↑/↓ 이동 · ←/→ 접기/펼치기 · Space/Enter 열기 · e/E 전체 펼침/접기 · 휠 스크롤", palette.status, width - 2)
+}

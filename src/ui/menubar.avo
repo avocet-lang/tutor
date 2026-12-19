@@ -24,8 +24,17 @@ pub struct MenuState {
     pub selected: i64 = 0
 }
 
-fn labels() -> [str] {
-    return ["≡ 목", "← 이", "◧ 개", "/ 본", "? 검", "i 색", "F5 볼", "B 북", "T 테", "F1 도움", "q 끝"]
+fn labels(width: i64) -> [str] {
+    if width >= 78 {
+        return ["목차", "뒤로", "개요", "본문", "검색", "색인", "F5 볼륨", "북마크", "테마", "F1 도움말", "종료"]
+    }
+    if width >= 70 {
+        return ["목차", "이전", "개요", "본문", "검색", "색인", "볼륨", "북마크", "테마", "도움말", "종료"]
+    }
+    if width >= 44 {
+        return ["목", "이", "개", "본", "검", "색", "볼", "북", "테", "도", "끝"]
+    }
+    return ["H", "B", "O", "/", "?", "i", "5", "b", "t", "h", "q"]
 }
 
 fn action_at(index: i64) -> MenuAction {
@@ -44,8 +53,8 @@ fn action_at(index: i64) -> MenuAction {
     }
 }
 
-fn item_start(index: i64) -> i64 {
-    let items = labels()
+fn item_start(index: i64, width: i64) -> i64 {
+    let items = labels(width)
     let mut col = 0
     let mut i = 0
     while i < index and i < items.len {
@@ -57,7 +66,7 @@ fn item_start(index: i64) -> i64 {
 
 fn submenu_start(index: i64, text: str, width: i64) -> i64 {
     let submenu_width = buffer.display_width(text).min(width.max(0))
-    let preferred = item_start(index)
+    let preferred = item_start(index, width)
     if preferred + submenu_width <= width {
         return preferred
     }
@@ -70,6 +79,7 @@ pub fn new_state() -> MenuState {
 
 pub fn focus(menu: mut MenuState) {
     menu.focused = true
+    menu.dropdown_open = true
 }
 
 pub fn close(menu: mut MenuState) {
@@ -78,9 +88,9 @@ pub fn close(menu: mut MenuState) {
 }
 
 pub fn move_selection(menu: mut MenuState, delta: i64) {
-    let count = labels().len
+    let count = labels(80).len
     menu.focused = true
-    menu.dropdown_open = false
+    menu.dropdown_open = true
     menu.selected = (menu.selected + delta + count) % count
 }
 
@@ -91,7 +101,7 @@ pub fn open_dropdown(menu: mut MenuState) {
 
 pub fn activate(menu: mut MenuState) -> MenuAction? {
     if not menu.focused {
-        menu.focused = true
+        focus(menu)
         return none
     }
     if not menu.dropdown_open {
@@ -105,36 +115,41 @@ pub fn activate(menu: mut MenuState) -> MenuAction? {
 
 pub fn submenu_text(action: MenuAction, theme_name: str) -> str {
     match action {
-        MenuAction.Home => return "Enter: 목차 처음으로"
-        MenuAction.Back => return "Enter: 이전 위치로 돌아가기"
-        MenuAction.Outline => return "Enter: 개요 패널 표시 전환"
-        MenuAction.LocalSearch => return "Enter: 본문 검색 열기"
-        MenuAction.GlobalSearch => return "Enter: 전체 도움말 검색 열기"
-        MenuAction.Index => return "Enter: 심볼 색인 열기"
-        MenuAction.Volumes => return "Enter: 도움말 볼륨 다시 읽기"
-        MenuAction.Bookmarks => return "Enter: 북마크 목록 열기"
-        MenuAction.Theme => return "Enter: 다음 테마 (현재 {theme_name})"
-        MenuAction.Help => return "Enter: 키보드 단축키 보기"
-        MenuAction.Quit => return "Enter: Tutor 종료"
+        MenuAction.Home => return "목차 처음으로"
+        MenuAction.Back => return "이전 위치로 돌아가기"
+        MenuAction.Outline => return "개요 패널 표시 전환"
+        MenuAction.LocalSearch => return "본문 검색 열기"
+        MenuAction.GlobalSearch => return "전체 도움말 검색 열기"
+        MenuAction.Index => return "심볼 색인 열기"
+        MenuAction.Volumes => return "도움말 볼륨 다시 읽기"
+        MenuAction.Bookmarks => return "북마크 목록 열기"
+        MenuAction.Theme => return "다음 테마 (현재 {theme_name})"
+        MenuAction.Help => return "키보드 단축키 보기"
+        MenuAction.Quit => return "Tutor 종료"
     }
 }
 
 pub fn hit_test(col: i64, row: i64, width: i64, menu: MenuState, theme_name: str) -> i64? {
     if row == 0 {
-        let items = labels()
+        let items = labels(width)
         let mut x = 0
         let mut index = 0
-        while index < items.len and x < width {
+        let mut finished = false
+        while index < items.len and x < width and not finished {
             let item_width = buffer.display_width(" " + items[index] + " ")
-            if col >= x and col < x + item_width {
-                return Some(index)
+            if x + item_width > width {
+                finished = true
+            } else {
+                if col >= x and col < x + item_width {
+                    return Some(index)
+                }
+                x += item_width
+                index += 1
             }
-            x += item_width
-            index += 1
         }
     } else if row == 1 and menu.dropdown_open {
         let action = action_at(menu.selected)
-        let text = " " + submenu_text(action, theme_name) + "  Esc: 닫기 "
+        let text = " " + submenu_text(action, theme_name) + "  Enter: 실행 · Esc: 닫기 "
         let x = submenu_start(menu.selected, text, width)
         let submenu_width = buffer.display_width(text).min(width)
         if col >= x and col < x + submenu_width {
@@ -176,25 +191,30 @@ pub fn render(buf: mut buffer.Buffer, menu: MenuState, palette: theme.Theme, wid
         return
     }
     buffer.fill_rect(buf, geometry.rect(0, 0, width, 1), " ", palette.bar)
-    let items = labels()
+    let items = labels(width)
     let mut col = 0
     let mut index = 0
-    while index < items.len and col < width {
+    let mut finished = false
+    while index < items.len and col < width and not finished {
         let label = " " + items[index] + " "
         let item_width = buffer.display_width(label)
-        let selected = menu.focused and menu.selected == index
-        let item_style = if selected {
-            palette.selected
+        if col + item_width > width {
+            finished = true
         } else {
-            palette.bar
+            let selected = menu.focused and menu.selected == index
+            let item_style = if selected {
+                palette.selected
+            } else {
+                palette.bar
+            }
+            let _ = buffer.write_styled(buf, col, 0, label, item_style, width - col)
+            col += item_width
+            index += 1
         }
-        let _ = buffer.write_styled(buf, col, 0, label, item_style, width - col)
-        col += item_width
-        index += 1
     }
     if menu.dropdown_open and height > 1 {
         let action = action_at(menu.selected)
-        let text = " " + submenu_text(action, palette.name) + "  Esc: 닫기 "
+        let text = " " + submenu_text(action, palette.name) + "  Enter: 실행 · Esc: 닫기 "
         let x = submenu_start(menu.selected, text, width)
         let max_width = (width - x).max(0)
         buffer.fill_rect(buf, geometry.rect(x, 1, max_width.min(buffer.display_width(text)), 1), " ", palette.selected)
@@ -205,7 +225,9 @@ pub fn render(buf: mut buffer.Buffer, menu: MenuState, palette: theme.Theme, wid
 test "menu hit targets, keyboard activation, and submenu click map to actions" {
     let mut menu = new_state()
     let theme_name = "TrueColor Dark"
-    assert item_start(labels().len) <= 80
+    assert item_start(labels(80).len, 80) <= 80
+    assert item_start(labels(70).len, 70) <= 70
+    assert item_start(labels(44).len, 44) <= 44
     let first_item = hit_test(2, 0, 120, menu, theme_name)
     match first_item {
         Some(index) => {
@@ -215,7 +237,7 @@ test "menu hit targets, keyboard activation, and submenu click map to actions" {
             assert false
         }
     }
-    match click(menu, item_start(8) + 1, 0, 120, theme_name) {
+    match click(menu, item_start(8, 120) + 1, 0, 120, theme_name) {
         Some(_) => {
             assert false
         }
@@ -223,7 +245,7 @@ test "menu hit targets, keyboard activation, and submenu click map to actions" {
             assert menu.dropdown_open and menu.selected == 8
         }
     }
-    match click(menu, item_start(8) + 2, 1, 120, theme_name) {
+    match click(menu, item_start(8, 120) + 2, 1, 120, theme_name) {
         Some(action) => {
             assert is_action(action, MenuAction.Theme)
         }
@@ -232,14 +254,10 @@ test "menu hit targets, keyboard activation, and submenu click map to actions" {
         }
     }
     focus(menu)
+    assert menu.dropdown_open
     move_selection(menu, 1)
     assert menu.selected == 9
-    match activate(menu) {
-        Some(_) => {
-            assert false
-        }
-        none => {}
-    }
+    assert menu.dropdown_open
     match activate(menu) {
         Some(action) => {
             assert is_action(action, MenuAction.Help)

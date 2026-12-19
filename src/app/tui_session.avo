@@ -1,0 +1,80 @@
+// Project session wrapper that preserves the visible frame across terminal resizes.
+use terminal.error as error
+use terminal.event as event
+use terminal.geometry as geometry
+use terminal.terminal as terminal_core
+use terminal.tui.app as tui_app
+use terminal.tui.buffer as buffer
+
+pub struct Session {
+    term: terminal_core.Terminal
+    config: tui_app.AppConfig
+    area: geometry.Rect
+    previous: buffer.Buffer
+    redraw_all: bool
+}
+
+pub fn begin(config: tui_app.AppConfig) -> Result<Session, error.TerminalError> {
+    let terminal_config = terminal_core.TerminalConfig { raw_mode: true, alternate_screen: config.alternate_screen, hide_cursor: true, mouse_capture: config.mouse_capture, bracketed_paste: config.bracketed_paste, focus_events: config.focus_events, enhanced_keyboard: config.enhanced_keyboard }
+    let term = terminal_core.open_with_config(terminal_config)?
+    let size = terminal_core.size(term)?
+    let area = geometry.rect_from_size(size)
+    return Ok(Session { term: term, config: config, area: area, previous: buffer.new_buffer(area), redraw_all: true })
+}
+
+pub fn end(session: mut Session) {
+    let mut term = session.term
+    terminal_core.restore(term)
+    session.term = term
+}
+
+pub fn area(session: Session) -> geometry.Rect {
+    return session.area
+}
+
+pub fn new_frame(session: Session) -> tui_app.Frame {
+    return tui_app.Frame { area: session.area, buffer: buffer.new_buffer(session.area), cursor: none }
+}
+
+pub fn render_frame(session: mut Session, frame: tui_app.Frame) -> Result<(), error.TerminalError> {
+    let mut term = session.term
+    if session.redraw_all {
+        buffer.render_full(term, frame.buffer)?
+        session.previous = frame.buffer
+        session.redraw_all = false
+    } else {
+        let diffs = buffer.diff(session.previous, frame.buffer)
+        if not diffs.is_empty() {
+            buffer.render_diff(term, diffs)?
+            session.previous = frame.buffer
+        }
+    }
+    session.term = term
+    return Ok(())
+}
+
+pub fn next_event(session: mut Session) -> Result<event.Event?, error.TerminalError> {
+    let mut term = session.term
+    let polled = event.poll(term, session.config.tick_rate_ms)?
+    match polled {
+        Some(input) => {
+            match input {
+                event.Event.Resize(size) => {
+                    let area = geometry.rect_from_size(size)
+                    let mut previous = session.previous
+                    buffer.resize(previous, area)
+                    session.previous = previous
+                    session.area = area
+                    session.redraw_all = true
+                }
+                _ => {}
+            }
+            session.term = term
+            return Ok(Some(input))
+        }
+        none => {
+            session.term = term
+            return Ok(none)
+        }
+    }
+}

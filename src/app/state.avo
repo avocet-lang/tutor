@@ -12,6 +12,17 @@ pub struct AppState {
     pub outline_visible: bool = false
     pub refresh_requested: bool = false
     pub status_message: str = ""
+    pub screen_kind: str = "toc"
+    pub toc_action: str = ""
+    pub toc_delta: i64 = 0
+    pub scanned_dirs: [str] = []
+    pub toc_cursor: i64 = 0
+    pub toc_scroll: i64 = 0
+    pub active_book_id: str = ""
+    pub active_topic_id: str = ""
+    pub content_lines: [str] = []
+    pub content_wrap_width: i64 = 0
+    pub content_max_scroll: i64 = 0
     pub menu: menubar.MenuState
     pub theme: theme.Theme
     pub capabilities: terminal_core.Capabilities
