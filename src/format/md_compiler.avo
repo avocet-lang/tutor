@@ -1,0 +1,821 @@
+// Compile an authored help source directory (book.json + topics/*.md) to AHF v1.
+use format.loader as loader
+use format.schema as schema
+use std.fs
+use std.path
+
+struct SourceState {
+    toc_nodes: [schema.TocNodeRecord]
+    topics: [schema.TopicRecord]
+    blocks: [schema.BlockRecord]
+    symbols: [schema.SymbolRecord]
+}
+
+fn field_value(fields: [loader.JsonField], key: str, label: str) -> Result<str, schema.HelpFormatError> {
+    for field in fields {
+        if field.key == key {
+            return Ok(field.value)
+        }
+    }
+    return Err(schema.json_syntax_error("missing required field '{key}' in {label}"))
+}
+
+fn validate_fields(fields: [loader.JsonField], allowed: [str], label: str) -> Result<(), schema.HelpFormatError> {
+    for field in fields {
+        if not allowed.contains(field.key) {
+            return Err(schema.json_syntax_error("unknown field '{field.key}' in {label}"))
+        }
+    }
+    return Ok(())
+}
+
+fn string_field(fields: [loader.JsonField], key: str, label: str) -> Result<str, schema.HelpFormatError> {
+    let raw = field_value(fields, key, label)?
+    return loader.decode_json_string(raw, key)
+}
+
+fn optional_string_field(fields: [loader.JsonField], key: str, fallback: str) -> Result<str, schema.HelpFormatError> {
+    for field in fields {
+        if field.key == key {
+            return loader.decode_json_string(field.value, key)
+        }
+    }
+    return Ok(fallback)
+}
+
+fn is_safe_relative_path(value: str) -> bool {
+    if value.is_empty() or value.starts_with("/") or value.starts_with("\\") or value.contains(":") {
+        return false
+    }
+    let normalized = value.replace("\\", "/")
+    for part in normalized.split("/") {
+        if part == ".." or part == "." or part.is_empty() {
+            return false
+        }
+    }
+    return true
+}
+
+fn parse_manifest_array(raw: str, label: str) -> Result<[str], schema.HelpFormatError> {
+    return loader.parse_json_object_array(raw, label)
+}
+
+fn frontmatter_value(lines: [str], key: str) -> str? {
+    for line in lines {
+        let clean = line.trim()
+        let prefix = key + ":"
+        if clean.starts_with(prefix) {
+            return Some(clean.slice(prefix.len, clean.len).trim())
+        }
+    }
+    return none
+}
+
+fn unquote(value: str) -> str {
+    let clean = value.trim()
+    if clean.len >= 2 {
+        let first = clean.slice(0, 1)
+        let last = clean.slice(clean.len - 1, clean.len)
+        if first == "\"" and last == "\"" or first == "'" and last == "'" {
+            return clean.slice(1, clean.len - 1)
+        }
+    }
+    return clean
+}
+
+fn parse_tags(value: str) -> [str] {
+    let clean = value.trim()
+    if clean.len < 2 or not clean.starts_with("[") or not clean.ends_with("]") {
+        return []
+    }
+    let inner = clean.slice(1, clean.len - 1)
+    let mut tags: [str] = []
+    for item in inner.split(",") {
+        let tag = unquote(item)
+        if not tag.is_empty() {
+            tags.push(tag)
+        }
+    }
+    return tags
+}
+
+fn slugify(text: str) -> str {
+    let mut out = ""
+    let mut previous_dash = false
+    for ch in text.trim().to_lower().chars() {
+        if ch == " " or ch == "\t" or ch == "-" or ch == "_" {
+            if not out.is_empty() and not previous_dash {
+                out = out + "-"
+                previous_dash = true
+            }
+        } else if ch != "{{" and ch != "}}" and ch != "#" {
+            out = out + ch
+            previous_dash = false
+        }
+    }
+    if out.ends_with("-") {
+        out = out.slice(0, out.len - 1)
+    }
+    return out
+}
+
+fn remove_heading_anchor(text: str) -> (str, str) {
+    let clean = text.trim()
+    if clean.ends_with("}}") {
+        let chars = clean.chars()
+        let mut open = none
+        let mut idx = 0
+        while idx + 1 < chars.len {
+            if chars[idx] == "{{" and chars[idx + 1] == "#" {
+                open = Some(idx)
+            }
+            idx += 1
+        }
+        match open {
+            Some(anchor_idx) => {
+                let title = clean.slice(0, anchor_idx).trim_end()
+                let anchor = clean.slice(anchor_idx + 2, clean.len - 1).trim()
+                if not anchor.is_empty() {
+                    return (title, anchor)
+                }
+            }
+            none => {}
+        }
+    }
+    return (clean, slugify(clean))
+}
+
+fn heading_level(line: str) -> i64 {
+    if line.starts_with("### ") {
+        return 3
+    }
+    if line.starts_with("## ") {
+        return 2
+    }
+    if line.starts_with("# ") {
+        return 1
+    }
+    return 0
+}
+
+fn is_bullet(line: str) -> bool {
+    return line.starts_with("- ") or line.starts_with("* ") or line.starts_with("+ ")
+}
+
+fn is_numbered(line: str) -> bool {
+    let trimmed = line.trim_start()
+    let dot = trimmed.find(".")
+    match dot {
+        Some(idx) => {
+            if idx == 0 or idx > 9 or idx + 1 >= trimmed.len {
+                return false
+            }
+            return trimmed.slice(0, idx).parse_int() != none and trimmed.slice(idx + 1, idx + 2) == " "
+        }
+        none => return false
+    }
+}
+
+fn is_table_row(line: str) -> bool {
+    return line.trim().starts_with("|") or line.trim().ends_with("|")
+}
+
+fn table_cells(line: str) -> [str] {
+    let mut clean = line.trim()
+    if clean.starts_with("|") {
+        clean = clean.slice(1, clean.len)
+    }
+    if clean.ends_with("|") {
+        clean = clean.slice(0, clean.len - 1)
+    }
+    if clean.is_empty() {
+        return []
+    }
+    let mut cells: [str] = []
+    for cell in clean.split("|") {
+        cells.push(cell.trim())
+    }
+    return cells
+}
+
+fn is_table_separator(line: str) -> bool {
+    if not is_table_row(line) {
+        return false
+    }
+    let cells = table_cells(line)
+    if cells.is_empty() {
+        return false
+    }
+    for cell in cells {
+        let clean = cell.replace(":", "").replace("-", "")
+        if not clean.trim().is_empty() {
+            return false
+        }
+    }
+    return true
+}
+
+fn is_special_line(line: str) -> bool {
+    let clean = line.trim()
+    return clean.is_empty() or heading_level(clean) > 0 or clean.starts_with("```") or clean.starts_with(":::") or is_bullet(clean) or is_numbered(clean) or is_table_row(clean)
+}
+
+fn add_block(state: SourceState, topic_id: str, order: i64, kind: str, level: i64, anchor: str, lang: str, title: str, body: str, rows: [str]) -> SourceState {
+    let mut next = state
+    next.blocks.push(schema.BlockRecord { topic_id: topic_id, order: order, kind: kind, level: level, anchor: anchor, lang: lang, title: title, body: body, rows: rows })
+    return next
+}
+
+fn block_order(state: SourceState, topic_id: str) -> i64 {
+    let mut count = 0
+    for block in state.blocks {
+        if block.topic_id == topic_id {
+            count += 1
+        }
+    }
+    return count
+}
+
+fn unique_anchor(state: SourceState, topic_id: str, base: str) -> str {
+    let mut candidate = base
+    let mut suffix = 2
+    let mut taken = true
+    while taken {
+        taken = false
+        for block in state.blocks {
+            if block.topic_id == topic_id and block.anchor == candidate {
+                taken = true
+                candidate = base + "-" + suffix.to_str()
+                suffix += 1
+            }
+        }
+    }
+    return candidate
+}
+
+fn symbol_kind(value: str) -> str {
+    return value
+}
+
+fn parse_directive(lines: [str], start: i64, topic_id: str, state: SourceState) -> (SourceState, i64) {
+    let opening = lines[start].trim()
+    let words = opening.split(" ")
+    if words.is_empty() {
+        return (state, start + 1)
+    }
+    let directive = words[0].slice(3, words[0].len)
+    let mut args: [str] = []
+    let mut w = 1
+    while w < words.len {
+        if not words[w].is_empty() {
+            args.push(words[w])
+        }
+        w += 1
+    }
+    let mut content: [str] = []
+    let mut i = start + 1
+    while i < lines.len and lines[i].trim() != ":::" {
+        content.push(lines[i])
+        i += 1
+    }
+    if i < lines.len {
+        i += 1
+    }
+    let body = content.join("\n").trim()
+    let order = block_order(state, topic_id)
+
+    if directive == "signature" {
+        let mut sig_name = if args.is_empty() {
+            "symbol"
+        } else {
+            args[0]
+        }
+        let mut qualified = sig_name
+        let mut kind = schema.SYMBOL_FN
+        let mut code_lang = "avocet"
+        let mut code_lines: [str] = []
+        let mut in_code = false
+        for line in content {
+            let clean = line.trim()
+            if clean.starts_with("symbol:") {
+                qualified = clean.slice(7, clean.len).trim()
+            } else if clean.starts_with("kind:") {
+                kind = symbol_kind(clean.slice(5, clean.len).trim())
+            } else if clean.starts_with("```") {
+                if in_code {
+                    in_code = false
+                } else {
+                    in_code = true
+                    code_lang = clean.slice(3, clean.len).trim()
+                }
+            } else if in_code {
+                code_lines.push(line)
+            }
+        }
+        let signature = if code_lines.is_empty() {
+            body
+        } else {
+            code_lines.join("\n")
+        }
+        if not qualified.is_empty() {
+            let parts = qualified.split(".")
+            if not parts.is_empty() {
+                sig_name = parts[parts.len - 1]
+            }
+        }
+        let anchor = unique_anchor(state, topic_id, slugify(sig_name))
+        let mut next = add_block(state, topic_id, order, schema.BLOCK_SIGNATURE, 0, anchor, code_lang, qualified, signature, [])
+        next.symbols.push(schema.SymbolRecord { name: sig_name, qualified_name: qualified, kind: kind, signature: signature, topic_id: topic_id, anchor: anchor })
+        return (next, i)
+    }
+    if directive == "callout" or directive == "antipattern" {
+        let flavor = if args.is_empty() {
+            "note"
+        } else {
+            args[0]
+        }
+        let title = if args.len < 2 {
+            ""
+        } else {
+            args.slice(1, args.len).join(" ")
+        }
+        let block_kind = if directive == "callout" {
+            schema.BLOCK_CALLOUT
+        } else {
+            schema.BLOCK_ANTIPATTERN
+        }
+        return (add_block(state, topic_id, order, block_kind, 0, "", flavor, title, body, []), i)
+    }
+    if directive == "see-also" {
+        let mut rows: [str] = []
+        for line in content {
+            let clean = line.trim()
+            if is_bullet(clean) {
+                let item = clean.slice(2, clean.len).trim()
+                let cells = item.split("|")
+                if cells.len >= 2 {
+                    rows.push(cells[0].trim() + "\t" + cells.slice(1, cells.len).join("|").trim())
+                } else if item.contains("avhelp://") {
+                    rows.push(item + "\t" + item)
+                }
+            }
+        }
+        return (add_block(state, topic_id, order, schema.BLOCK_CROSSLINK, 0, "", "", "", "", rows), i)
+    }
+    return (add_block(state, topic_id, order, schema.BLOCK_PARAGRAPH, 0, "", "", "", opening + "\n" + body, []), i)
+}
+
+fn parse_markdown_body(topic_id: str, body: str, initial: SourceState) -> SourceState {
+    let lines = body.lines()
+    let mut state = initial
+    let mut i = 0
+    while i < lines.len {
+        let clean = lines[i].trim()
+        if clean.is_empty() {
+            i += 1
+        } else if heading_level(clean) > 0 {
+            let level = heading_level(clean)
+            let raw_title = clean.slice(level + 1, clean.len).trim()
+            let (title, anchor) = remove_heading_anchor(raw_title)
+            let final_anchor = if raw_title.contains("{{#") {
+                anchor
+            } else {
+                unique_anchor(state, topic_id, anchor)
+            }
+            state = add_block(state, topic_id, block_order(state, topic_id), schema.BLOCK_HEADING, level, final_anchor, "", title, "", [])
+            i += 1
+        } else if clean.starts_with(":::") and clean != ":::" {
+            let (next, next_i) = parse_directive(lines, i, topic_id, state)
+            state = next
+            i = next_i
+        } else if clean.starts_with("```") {
+            let lang = clean.slice(3, clean.len).trim()
+            let mut code: [str] = []
+            i += 1
+            while i < lines.len and not lines[i].trim().starts_with("```") {
+                code.push(lines[i])
+                i += 1
+            }
+            if i < lines.len {
+                i += 1
+            }
+            state = add_block(state, topic_id, block_order(state, topic_id), schema.BLOCK_CODE, 0, "", lang, "", code.join("\n"), [])
+        } else if is_bullet(clean) or is_numbered(clean) {
+            let numbered = is_numbered(clean)
+            let mut rows: [str] = []
+            while i < lines.len and if numbered {
+                is_numbered(lines[i].trim())
+            } else {
+                is_bullet(lines[i].trim())
+            } {
+                let item = lines[i].trim()
+                let offset = if is_bullet(item) {
+                    2
+                } else {
+                    item.find(".") ?? 0
+                }
+                rows.push(item.slice(offset + if is_bullet(item) {
+                    0
+                } else {
+                    1
+                }, item.len).trim())
+                i += 1
+            }
+            let lang = if numbered {
+                "ordered"
+            } else {
+                "bullet"
+            }
+            state = add_block(state, topic_id, block_order(state, topic_id), schema.BLOCK_LIST, 0, "", lang, "", "", rows)
+        } else if is_table_row(clean) {
+            let mut rows: [str] = []
+            while i < lines.len and is_table_row(lines[i].trim()) {
+                if not is_table_separator(lines[i]) {
+                    rows.push(table_cells(lines[i]).join("\t"))
+                }
+                i += 1
+            }
+            state = add_block(state, topic_id, block_order(state, topic_id), schema.BLOCK_TABLE, 0, "", "", "", "", rows)
+        } else {
+            let mut paragraph: [str] = []
+            while i < lines.len and not is_special_line(lines[i].trim()) {
+                paragraph.push(lines[i].trim())
+                i += 1
+            }
+            if paragraph.is_empty() {
+                paragraph.push(lines[i].trim())
+                i += 1
+            }
+            state = add_block(state, topic_id, block_order(state, topic_id), schema.BLOCK_PARAGRAPH, 0, "", "", "", paragraph.join(" "), [])
+        }
+    }
+    return state
+}
+
+fn parse_topic_markdown(file_path: str, expected_id: str, state: SourceState) -> Result<SourceState, schema.HelpFormatError> {
+    let raw = match fs.read_text(file_path) {
+        Ok(text) => loader.strip_bom(text).trim_start()
+        Err(err) => return Err(schema.io_error("failed to read topic markdown '{file_path}': {err}"))
+    }
+    let lines = raw.lines()
+    if lines.is_empty() or lines[0].trim() != "---" {
+        return Err(schema.invalid_metadata_error("topic markdown '{file_path}' must begin with a --- frontmatter block"))
+    }
+    let mut end = 1
+    while end < lines.len and lines[end].trim() != "---" {
+        end += 1
+    }
+    if end >= lines.len {
+        return Err(schema.invalid_metadata_error("topic markdown '{file_path}' has unterminated frontmatter"))
+    }
+    let meta = lines.slice(1, end)
+    let id = match frontmatter_value(meta, "id") {
+        Some(v) => unquote(v)
+        none => ""
+    }
+    let title = match frontmatter_value(meta, "title") {
+        Some(v) => unquote(v)
+        none => ""
+    }
+    let number = match frontmatter_value(meta, "number") {
+        Some(v) => unquote(v)
+        none => ""
+    }
+    let summary = match frontmatter_value(meta, "summary") {
+        Some(v) => unquote(v)
+        none => ""
+    }
+    let tags = match frontmatter_value(meta, "tags") {
+        Some(v) => parse_tags(v)
+        none => []
+    }
+    if id.is_empty() or title.is_empty() {
+        return Err(schema.invalid_metadata_error("topic markdown '{file_path}' requires non-empty id and title frontmatter fields"))
+    }
+    if not expected_id.is_empty() and id != expected_id {
+        return Err(schema.invalid_metadata_error("topic markdown '{file_path}' declares id '{id}', expected '{expected_id}'"))
+    }
+    let mut next = state
+    next.topics.push(schema.TopicRecord { id: id, number: number, title: title, summary: summary, tags: tags })
+    let content = lines.slice(end + 1, lines.len).join("\n")
+    return Ok(parse_markdown_body(id, content, next))
+}
+
+fn toc_string(fields: [loader.JsonField], key: str, required: bool) -> Result<str, schema.HelpFormatError> {
+    if required {
+        return string_field(fields, key, "toc node")
+    }
+    return optional_string_field(fields, key, "")
+}
+
+fn parse_toc_nodes(raw_array: str, parent_id: str, source_dir: str, state: SourceState, depth: i64) -> Result<SourceState, schema.HelpFormatError> {
+    if depth > 64 {
+        return Err(schema.invalid_metadata_error("toc nesting exceeds the maximum depth of 64"))
+    }
+    let nodes = parse_manifest_array(raw_array, "toc")?
+    let mut next = state
+    let mut order: i64 = 0
+    for raw_node in nodes {
+        let fields = loader.parse_json_object_fields(raw_node, "toc node")?
+        validate_fields(fields, ["id", "title", "file", "children"], "toc node")?
+        let id = toc_string(fields, "id", true)?
+        let title = toc_string(fields, "title", true)?
+        let file = toc_string(fields, "file", false)?
+        let mut children = "[]"
+        for field in fields {
+            if field.key == "children" {
+                children = field.value
+            }
+        }
+        next.toc_nodes.push(schema.TocNodeRecord { id: id, parent_id: parent_id, order: order, title: title, topic_id: "", default_expanded: true })
+        order += 1
+        if not file.is_empty() {
+            if not is_safe_relative_path(file) {
+                return Err(schema.invalid_metadata_error("toc node '{id}' file path must be a safe relative path"))
+            }
+            if not file.starts_with("topics/") or not file.ends_with(".md") {
+                return Err(schema.invalid_metadata_error("toc node '{id}' file must point to a Markdown file under topics/"))
+            }
+            if children != "[]" {
+                return Err(schema.invalid_metadata_error("toc node '{id}' cannot have both file and children"))
+            }
+            let path = std.path.join(source_dir, file)
+            let before = next.topics.len
+            next = parse_topic_markdown(path, "", next)?
+            let topic_id = next.topics[before].id
+            let mut idx = 0
+            while idx < next.toc_nodes.len {
+                if next.toc_nodes[idx].id == id {
+                    next.toc_nodes[idx].topic_id = topic_id
+                }
+                idx += 1
+            }
+        } else {
+            if children != "[]" {
+                next = parse_toc_nodes(children, id, source_dir, next, depth + 1)?
+            } else if file.is_empty() {}
+            // Empty container nodes are valid TOC groupings.
+        }
+    }
+    return Ok(next)
+}
+
+fn link_topic_sequence(topics: [schema.TopicRecord]) -> [schema.TopicRecord] {
+    let mut linked: [schema.TopicRecord] = []
+    let mut i = 0
+    while i < topics.len {
+        let previous = if i == 0 {
+            ""
+        } else {
+            topics[i - 1].id
+        }
+        let following = if i + 1 >= topics.len {
+            ""
+        } else {
+            topics[i + 1].id
+        }
+        let mut topic = topics[i]
+        topic.prev_topic_id = previous
+        topic.next_topic_id = following
+        linked.push(topic)
+        i += 1
+    }
+    return linked
+}
+
+pub fn compile_source_dir(source_dir: str) -> Result<schema.HelpBookFile, schema.HelpFormatError> {
+    let manifest_path = std.path.join(source_dir, "book.json")
+    let raw = match fs.read_text(manifest_path) {
+        Ok(text) => loader.strip_bom(text)
+        Err(err) => return Err(schema.io_error("failed to read source manifest '{manifest_path}': {err}"))
+    }
+    let fields = loader.parse_json_object_fields(raw, "book.json")?
+    validate_fields(fields, ["book_id", "title", "version", "category", "mount_order", "description", "license", "toc"], "book.json")?
+    let book_id = string_field(fields, "book_id", "book.json")?
+    let title = string_field(fields, "title", "book.json")?
+    let version = string_field(fields, "version", "book.json")?
+    let category = string_field(fields, "category", "book.json")?
+    let mount_order_raw = field_value(fields, "mount_order", "book.json")?
+    let mount_order = loader.decode_json_int(mount_order_raw, "mount_order")?
+    if mount_order < 0 {
+        return Err(schema.invalid_metadata_error("mount_order must be non-negative"))
+    }
+    let description = optional_string_field(fields, "description", "")?
+    let license = optional_string_field(fields, "license", "Apache-2.0")?
+    let toc = field_value(fields, "toc", "book.json")?
+    let state = parse_toc_nodes(toc, "", source_dir, SourceState { toc_nodes: [], topics: [], blocks: [], symbols: [] }, 0)?
+    let book = schema.HelpBookFile { book_id: book_id, title: title, version: version, category: category, mount_order: mount_order, description: description, license: license, toc_nodes: state.toc_nodes, topics: link_topic_sequence(state.topics), blocks: state.blocks, symbols: state.symbols }
+    loader.validate_book(book)?
+    return Ok(book)
+}
+
+// String-based compiler tests keep the focused parsing checks independent of file layout.
+test "markdown helpers parse explicit anchors tags table cells and ordered lists" {
+    let (heading, anchor) = remove_heading_anchor("Setup and use {{#install}}")
+    assert heading == "Setup and use"
+    assert anchor == "install"
+    assert parse_tags("[fs, 'file', \"io\"]").join(",") == "fs,file,io"
+    assert table_cells("| name | value |\n").join("\t") == "name\tvalue"
+    assert table_cells("name | value").join("\t") == "name\tvalue"
+    assert is_numbered("12. second item")
+    assert not is_numbered("version 1.2")
+}
+
+test "source compiler flattens toc links topics and parses all nine block kinds" {
+    let root = std.path.join(fs.temp_dir(), "tutor_md_compiler_0_1_2")
+    let topics_dir = std.path.join(root, "topics")
+    if fs.exists(root) {
+        let _ = fs.remove_dir_all(root)
+    }
+    let _ = fs.create_dir(topics_dir)
+    let manifest = """
+\{
+  "book_id": "sample-guide",
+  "title": "Sample Guide",
+  "version": "1.2.3",
+  "category": "package",
+  "mount_order": 4,
+  "description": "Compiler fixture",
+  "license": "Apache-2.0",
+  "toc": [
+    \{"id": "part", "title": "Part One", "children": [
+      \{"id": "first-node", "title": "First Topic", "file": "topics/first.md"\},
+      \{"id": "second-node", "title": "Second Topic", "file": "topics/second.md"\}
+    ]\}
+  ]
+\}
+"""
+    let first_topic = """
+---
+id: first
+number: 1
+title: First Topic
+summary: First summary
+tags: [guide, compiler]
+---
+
+# Introduction \{#intro\}
+
+A short paragraph with UTF-8 한글.
+
+- bullet one
+- bullet two
+
+1. numbered one
+2. numbered two
+
+```avocet
+pub fn answer() -> i64 \{ return 42 \}
+```
+
+| Name | Value |
+| --- | --- |
+| answer | 42 |
+
+:::signature answer
+symbol: sample.answer
+kind: fn
+```avocet
+pub fn answer() -> i64
+```
+:::
+
+:::callout tip Use safely
+Callout body.
+:::
+
+:::antipattern warning Avoid this
+Antipattern body.
+:::
+
+:::see-also
+- External topic | avhelp://other/book#intro
+:::
+"""
+    let second_topic = """
+---
+id: second
+number: 2
+title: Second Topic
+summary: Second summary
+tags: [next]
+---
+
+## Details
+
+Second paragraph.
+
+## Details
+
+A second section with the same title.
+"""
+    let _ = fs.write_text(std.path.join(root, "book.json"), manifest)
+    let _ = fs.write_text(std.path.join(topics_dir, "first.md"), first_topic)
+    let _ = fs.write_text(std.path.join(topics_dir, "second.md"), second_topic)
+
+    match compile_source_dir(root) {
+        Ok(book) => {
+            assert book.book_id == "sample-guide"
+            assert book.toc_nodes.len == 3
+            assert book.toc_nodes[0].id == "part"
+            assert book.toc_nodes[1].parent_id == "part"
+            assert book.toc_nodes[1].topic_id == "first"
+            assert book.topics.len == 2
+            assert book.topics[0].tags.len == 2
+            assert book.topics[0].tags[0] == "guide"
+            assert book.topics[0].tags[1] == "compiler"
+            assert book.topics[0].next_topic_id == "second"
+            assert book.topics[1].prev_topic_id == "first"
+            let mut found: [str] = []
+            for block in book.blocks {
+                if not found.contains(block.kind) {
+                    found.push(block.kind)
+                }
+            }
+            assert found.len == 9
+            assert book.blocks[0].kind == schema.BLOCK_HEADING
+            assert book.blocks[0].anchor == "intro"
+            assert book.symbols.len == 1
+            assert book.symbols[0].qualified_name == "sample.answer"
+            assert book.symbols[0].anchor == "answer"
+            let mut found_unique_heading = false
+            for block in book.blocks {
+                if block.topic_id == "second" and block.anchor == "details-2" {
+                    found_unique_heading = true
+                }
+            }
+            assert found_unique_heading
+            match loader.validate_book(book) {
+                Ok(_) => {}
+                Err(_) => {
+                    assert false
+                }
+            }
+        }
+        Err(err) => {
+            println("compiler fixture failed: {err}")
+            assert false
+        }
+    }
+    let _ = fs.remove_dir_all(root)
+}
+
+test "source compiler rejects path traversal and duplicate topic IDs" {
+    let root = std.path.join(fs.temp_dir(), "tutor_md_compiler_invalid_0_1_2")
+    let topics_dir = std.path.join(root, "topics")
+    if fs.exists(root) {
+        let _ = fs.remove_dir_all(root)
+    }
+    let _ = fs.create_dir(topics_dir)
+    let unsafe_manifest = """
+\{
+  "book_id": "sample-guide",
+  "title": "Sample Guide",
+  "version": "1.0.0",
+  "category": "package",
+  "mount_order": 0,
+  "toc": [\{"id": "x", "title": "Unsafe", "file": "../secret.md"\}]
+\}
+"""
+    let _ = fs.write_text(std.path.join(root, "book.json"), unsafe_manifest)
+    match compile_source_dir(root) {
+        Ok(_) => {
+            assert false
+        }
+        Err(err) => {
+            assert schema.error_kind_label(err.kind) == "InvalidMetadata"
+        }
+    }
+    let duplicate_manifest = """
+\{
+  "book_id": "sample-guide",
+  "title": "Sample Guide",
+  "version": "1.0.0",
+  "category": "package",
+  "mount_order": 0,
+  "toc": [
+    \{"id": "x", "title": "Topic X", "file": "topics/x.md"\},
+    \{"id": "y", "title": "Topic Y", "file": "topics/y.md"\}
+  ]
+\}
+"""
+    let duplicate_topic = """
+---
+id: duplicate
+title: Duplicate ID
+---
+Body.
+"""
+    let _ = fs.write_text(std.path.join(root, "book.json"), duplicate_manifest)
+    let _ = fs.write_text(std.path.join(topics_dir, "x.md"), duplicate_topic)
+    let _ = fs.write_text(std.path.join(topics_dir, "y.md"), duplicate_topic)
+    match compile_source_dir(root) {
+        Ok(_) => {
+            assert false
+        }
+        Err(err) => {
+            assert schema.error_kind_label(err.kind) == "DuplicateId"
+        }
+    }
+    let _ = fs.remove_dir_all(root)
+}

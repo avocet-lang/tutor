@@ -15,5 +15,5 @@ dependencies = []
 name = "tutor"
 version = "0.1.2"
 source = "path:."
-checksum = "sha256:ff220c24190075ee2536a891a89cf11bb65afc4d0c8a47e564ccf354c285015e"
+checksum = "sha256:17cf710d193682c808e7ed08141d85716d659cd8172226d6159501cdb31f2058"
 dependencies = ["terminal"]
