@@ -1,0 +1,97 @@
+// Screen navigation snapshots for Back/Home and location preservation across reloads.
+use catalog.collection as collection
+use catalog.discovery as discovery
+use format.schema as schema
+
+pub struct HistoryEntry {
+    pub screen_kind: str
+    pub book_id: str
+    pub topic_id: str
+    pub scroll_row: i64
+    pub toc_cursor: i64
+}
+
+pub struct HistoryStack {
+    pub entries: [HistoryEntry]
+}
+
+pub fn new_stack() -> HistoryStack {
+    return HistoryStack { entries: [] }
+}
+
+pub fn push(stack: mut HistoryStack, entry: HistoryEntry) {
+    stack.entries.push(entry)
+}
+
+pub fn pop(stack: mut HistoryStack) -> HistoryEntry? {
+    if stack.entries.is_empty() {
+        return none
+    }
+    let index = stack.entries.len - 1
+    let entry = stack.entries[index]
+    stack.entries = stack.entries.slice(0, index)
+    return Some(entry)
+}
+
+pub fn home_entry() -> HistoryEntry {
+    return HistoryEntry { screen_kind: "toc", book_id: "", topic_id: "", scroll_row: 0, toc_cursor: 0 }
+}
+
+pub fn preserve_after_reload(current: HistoryEntry, mounted: collection.HelpCollection) -> HistoryEntry {
+    if current.book_id.is_empty() or current.topic_id.is_empty() {
+        return home_entry()
+    }
+    match collection.find_topic(mounted, current.book_id, current.topic_id) {
+        Some(_) => return current
+        none => return home_entry()
+    }
+}
+
+test "history stack restores snapshots in reverse navigation order" {
+    let mut stack = new_stack()
+    let first = HistoryEntry { screen_kind: "toc", book_id: "", topic_id: "", scroll_row: 3, toc_cursor: 5 }
+    let second = HistoryEntry { screen_kind: "reader", book_id: "lang", topic_id: "syntax", scroll_row: 44, toc_cursor: 8 }
+    push(stack, first)
+    push(stack, second)
+    assert stack.entries.len == 2
+    match pop(stack) {
+        Some(entry) => {
+            assert entry.book_id == "lang"
+            assert entry.topic_id == "syntax"
+            assert entry.scroll_row == 44
+            assert stack.entries.len == 1
+        }
+        none => {
+            assert false
+        }
+    }
+    match pop(stack) {
+        Some(entry) => {
+            assert entry.toc_cursor == 5
+        }
+        none => {
+            assert false
+        }
+    }
+    match pop(stack) {
+        Some(_) => {
+            assert false
+        }
+        none => {}
+    }
+}
+
+test "home resets navigation and reload preserves a still-mounted topic" {
+    let book = schema.HelpBookFile { book_id: "lang", title: "Language", version: "1", category: schema.CATEGORY_LANGUAGE, topics: [schema.TopicRecord { id: "syntax", title: "Syntax" }] }
+    let mounted = collection.mount([discovery.DiscoveredVolume { path: "lang.avhc", book: book }])
+    let current = HistoryEntry { screen_kind: "reader", book_id: "lang", topic_id: "syntax", scroll_row: 22, toc_cursor: 4 }
+    let restored = preserve_after_reload(current, mounted)
+    assert restored.book_id == "lang"
+    assert restored.topic_id == "syntax"
+    assert restored.scroll_row == 22
+    let missing = HistoryEntry { screen_kind: "reader", book_id: "removed", topic_id: "gone", scroll_row: 9, toc_cursor: 2 }
+    let home = preserve_after_reload(missing, mounted)
+    assert home.screen_kind == "toc"
+    assert home.book_id.is_empty()
+    assert home.scroll_row == 0
+}

@@ -1,0 +1,272 @@
+// Multi-volume registry, deterministic ordering, expansion state, and visible TOC rows.
+use format.schema as schema
+use catalog.discovery as discovery
+
+pub struct HelpCollection {
+    pub volumes: [discovery.DiscoveredVolume]
+    pub expanded_keys: [str]
+}
+
+pub struct VisibleTocRow {
+    pub row_kind: str
+    pub depth: i64
+    pub book_id: str
+    pub node_id: str
+    pub title: str
+    pub topic_id: str
+    pub has_children: bool
+}
+
+pub struct TopicLocation {
+    pub book_id: str
+    pub topic_id: str
+    pub path: str
+}
+
+fn category_rank(category: str) -> i64 {
+    if category == schema.CATEGORY_LANGUAGE {
+        return 0
+    }
+    if category == schema.CATEGORY_STDLIB {
+        return 1
+    }
+    if category == schema.CATEGORY_TOOLING {
+        return 2
+    }
+    return 3
+}
+
+fn volume_precedes(left: discovery.DiscoveredVolume, right: discovery.DiscoveredVolume) -> bool {
+    let left_rank = category_rank(left.book.category)
+    let right_rank = category_rank(right.book.category)
+    if left_rank != right_rank {
+        return left_rank < right_rank
+    }
+    if left.book.category == schema.CATEGORY_PACKAGE {
+        let left_title = left.book.title.to_lower()
+        let right_title = right.book.title.to_lower()
+        if left_title != right_title {
+            return left_title < right_title
+        }
+    }
+    if left.book.mount_order != right.book.mount_order {
+        return left.book.mount_order < right.book.mount_order
+    }
+    return left.book.book_id < right.book.book_id
+}
+
+fn ordered_volumes(volumes: [discovery.DiscoveredVolume]) -> [discovery.DiscoveredVolume] {
+    let mut indexes: [i64] = []
+    let mut volume_index = 0
+    while volume_index < volumes.len {
+        let mut insert_at = 0
+        while insert_at < indexes.len and not volume_precedes(volumes[volume_index], volumes[indexes[insert_at]]) {
+            insert_at += 1
+        }
+        let mut next_indexes: [i64] = []
+        let mut position = 0
+        while position < indexes.len {
+            if position == insert_at {
+                next_indexes.push(volume_index)
+            }
+            next_indexes.push(indexes[position])
+            position += 1
+        }
+        if insert_at == indexes.len {
+            next_indexes.push(volume_index)
+        }
+        indexes = next_indexes
+        volume_index += 1
+    }
+    let mut sorted: [discovery.DiscoveredVolume] = []
+    for index in indexes {
+        sorted.push(volumes[index])
+    }
+    return sorted
+}
+
+fn volume_key(book_id: str) -> str {
+    return "volume#" + book_id
+}
+
+fn node_key(book_id: str, node_id: str) -> str {
+    return "node#" + book_id + "#" + node_id
+}
+
+fn add_expanded_key(keys: [str], key: str) -> [str] {
+    let mut next = keys
+    if not next.contains(key) {
+        next.push(key)
+    }
+    return next
+}
+
+pub fn mount(volumes: [discovery.DiscoveredVolume]) -> HelpCollection {
+    let sorted = ordered_volumes(volumes)
+    let mut expanded: [str] = []
+    for volume in sorted {
+        expanded = add_expanded_key(expanded, volume_key(volume.book.book_id))
+        for node in volume.book.toc_nodes {
+            if node.default_expanded {
+                expanded = add_expanded_key(expanded, node_key(volume.book.book_id, node.id))
+            }
+        }
+    }
+    return HelpCollection { volumes: sorted, expanded_keys: expanded }
+}
+
+fn is_expanded(collection: HelpCollection, key: str) -> bool {
+    return collection.expanded_keys.contains(key)
+}
+
+fn ordered_children(book: schema.HelpBookFile, parent_id: str) -> [i64] {
+    let mut result: [i64] = []
+    let mut child_count = 0
+    for node in book.toc_nodes {
+        if node.parent_id == parent_id {
+            child_count += 1
+        }
+    }
+    while result.len < child_count {
+        let mut best_index: i64 = -1
+        let mut best_order: i64 = 0
+        let mut index = 0
+        while index < book.toc_nodes.len {
+            let node = book.toc_nodes[index]
+            if node.parent_id == parent_id and not result.contains(index) {
+                if best_index < 0 or node.order < best_order {
+                    best_index = index
+                    best_order = node.order
+                }
+            }
+            index += 1
+        }
+        result.push(best_index)
+    }
+    return result
+}
+
+fn node_has_children(book: schema.HelpBookFile, node_id: str) -> bool {
+    for node in book.toc_nodes {
+        if node.parent_id == node_id {
+            return true
+        }
+    }
+    return false
+}
+
+pub fn visible_rows(collection: HelpCollection) -> [VisibleTocRow] {
+    let mut rows: [VisibleTocRow] = []
+    let mut volume_index = 0
+    while volume_index < collection.volumes.len {
+        let volume = collection.volumes[volume_index]
+        let book_id = volume.book.book_id
+        rows.push(VisibleTocRow { row_kind: "volume", depth: 0, book_id: book_id, node_id: "", title: volume.book.title, topic_id: "", has_children: not volume.book.toc_nodes.is_empty() })
+        if is_expanded(collection, volume_key(book_id)) {
+            let roots = ordered_children(volume.book, "")
+            let mut pending_indexes: [i64] = []
+            let mut pending_depths: [i64] = []
+            let mut root_pos = roots.len
+            while root_pos > 0 {
+                root_pos -= 1
+                pending_indexes.push(roots[root_pos])
+                pending_depths.push(1)
+            }
+            while not pending_indexes.is_empty() {
+                let last = pending_indexes.len - 1
+                let node_index = pending_indexes[last]
+                let depth = pending_depths[last]
+                pending_indexes = pending_indexes.slice(0, last)
+                pending_depths = pending_depths.slice(0, last)
+                let node = volume.book.toc_nodes[node_index]
+                let children = node_has_children(volume.book, node.id)
+                rows.push(VisibleTocRow { row_kind: "node", depth: depth, book_id: book_id, node_id: node.id, title: node.title, topic_id: node.topic_id, has_children: children })
+                if children and is_expanded(collection, node_key(book_id, node.id)) {
+                    let child_indexes = ordered_children(volume.book, node.id)
+                    let mut child_pos = child_indexes.len
+                    while child_pos > 0 {
+                        child_pos -= 1
+                        pending_indexes.push(child_indexes[child_pos])
+                        pending_depths.push(depth + 1)
+                    }
+                }
+            }
+        }
+        volume_index += 1
+    }
+    return rows
+}
+
+fn toggle_key(collection: mut HelpCollection, key: str) {
+    let mut next: [str] = []
+    let mut found = false
+    for existing in collection.expanded_keys {
+        if existing == key {
+            found = true
+        } else {
+            next.push(existing)
+        }
+    }
+    if not found {
+        next.push(key)
+    }
+    collection.expanded_keys = next
+}
+
+pub fn toggle_volume(collection: mut HelpCollection, book_id: str) {
+    toggle_key(collection, volume_key(book_id))
+}
+
+pub fn toggle_node(collection: mut HelpCollection, book_id: str, node_id: str) {
+    toggle_key(collection, node_key(book_id, node_id))
+}
+
+pub fn find_topic(collection: HelpCollection, book_id: str, topic_id: str) -> TopicLocation? {
+    for volume in collection.volumes {
+        if volume.book.book_id == book_id {
+            for topic in volume.book.topics {
+                if topic.id == topic_id {
+                    return Some(TopicLocation { book_id: book_id, topic_id: topic_id, path: volume.path })
+                }
+            }
+        }
+    }
+    return none
+}
+
+fn sample_collection_volumes() -> [discovery.DiscoveredVolume] {
+    let language_book = schema.HelpBookFile { book_id: "lang", title: "Language", version: "1", category: schema.CATEGORY_LANGUAGE, mount_order: 10, toc_nodes: [schema.TocNodeRecord { id: "part", order: 1, title: "Part", default_expanded: true }, schema.TocNodeRecord { id: "topic", parent_id: "part", order: 0, title: "Topic", topic_id: "language.topic" }, schema.TocNodeRecord { id: "other", order: 0, title: "Other", topic_id: "language.other" }], topics: [schema.TopicRecord { id: "language.topic", title: "Topic" }, schema.TopicRecord { id: "language.other", title: "Other" }] }
+    let package_book = schema.HelpBookFile { book_id: "zeta", title: "Zeta", version: "1", category: schema.CATEGORY_PACKAGE, mount_order: 0 }
+    return [discovery.DiscoveredVolume { path: "lang.avhc", book: language_book }, discovery.DiscoveredVolume { path: "zeta.avhc", book: package_book }]
+}
+
+test "collection sorts volumes and flattens nested TOC by sibling order" {
+    let collection = mount(sample_collection_volumes())
+    assert collection.volumes[0].book.book_id == "lang"
+    assert collection.volumes[1].book.book_id == "zeta"
+    let rows = visible_rows(collection)
+    assert rows.len == 5
+    assert rows[1].node_id == "other"
+    assert rows[2].node_id == "part"
+    assert rows[3].node_id == "topic"
+    assert rows[3].depth == 2
+}
+
+test "collection expansion toggles hide descendants and topic lookup survives mount" {
+    let mut collection = mount(sample_collection_volumes())
+    let location = find_topic(collection, "lang", "language.topic")
+    match location {
+        Some(_) => {}
+        none => {
+            assert false
+        }
+    }
+    toggle_node(collection, "lang", "part")
+    let rows = visible_rows(collection)
+    assert rows.len == 4
+    for row in rows {
+        assert row.node_id != "topic"
+    }
+    toggle_volume(collection, "lang")
+    assert visible_rows(collection).len == 2
+}

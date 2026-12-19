@@ -1,0 +1,234 @@
+// Find and load help volumes in documented priority order.
+use format.loader as loader
+use format.schema as schema
+use std.env
+use std.fs
+use std.path
+
+pub struct DiscoveredVolume {
+    pub path: str
+    pub book: schema.HelpBookFile
+}
+
+pub struct DiscoveryResult {
+    pub volumes: [DiscoveredVolume]
+    pub scanned_dirs: [str]
+}
+
+fn append_unique(values: [str], value: str) -> [str] {
+    let mut next = values
+    if not value.is_empty() and not next.contains(value) {
+        next.push(value)
+    }
+    return next
+}
+
+fn split_help_path(value: str) -> [str] {
+    let mut dirs: [str] = []
+    let separator = match env.var("OS") {
+        Some(os_name) => if os_name == "Windows_NT" {
+            ";"
+        } else {
+            ":"
+        }
+        none => ":"
+    }
+    for item in value.split(separator) {
+        let dir = item.trim()
+        if not dir.is_empty() and not dirs.contains(dir) {
+            dirs.push(dir)
+        }
+    }
+    return dirs
+}
+
+fn append_directory_files(paths: [str], directory: str, scanned: [str]) -> Result<([str], [str]), schema.HelpFormatError> {
+    let mut next_paths = paths
+    let next_scanned = append_unique(scanned, directory)
+    if not fs.is_dir(directory) {
+        return Ok((next_paths, next_scanned))
+    }
+    let entries = match fs.list_dir(directory) {
+        Ok(names) => names
+        Err(err) => return Err(schema.io_error("failed to list help directory '{directory}': {err}"))
+    }
+    for name in entries {
+        if name.ends_with(".avhc") and fs.is_file(std.path.join(directory, name)) {
+            next_paths = append_unique(next_paths, std.path.join(directory, name))
+        }
+    }
+    return Ok((next_paths, next_scanned))
+}
+
+fn add_directory_group(paths: [str], scanned: [str], directories: [str]) -> Result<([str], [str]), schema.HelpFormatError> {
+    let mut next_paths = paths
+    let mut next_scanned = scanned
+    for directory in directories {
+        let (found, visited) = append_directory_files(next_paths, directory, next_scanned)?
+        next_paths = found
+        next_scanned = visited
+    }
+    return Ok((next_paths, next_scanned))
+}
+
+fn parse_cli_sources(args: [str]) -> Result<([str], [str]), schema.HelpFormatError> {
+    let mut files: [str] = []
+    let mut help_dirs: [str] = []
+    let mut index = 1
+    while index < args.len {
+        if args[index] == "--open" or args[index] == "--help-dir" {
+            let option = args[index]
+            index += 1
+            if index >= args.len or args[index].starts_with("--") {
+                return Err(schema.invalid_metadata_error("{option} requires a path"))
+            }
+            if option == "--open" {
+                files = append_unique(files, args[index])
+            } else {
+                help_dirs = append_unique(help_dirs, args[index])
+            }
+        } else if args[index].ends_with(".avhc") {
+            files = append_unique(files, args[index])
+        } else {
+            return Err(schema.invalid_metadata_error("unrecognized argument '{args[index]}'; expected --open, --help-dir, or a .avhc file"))
+        }
+        index += 1
+    }
+    return Ok((files, help_dirs))
+}
+
+fn append_file_candidates(paths: [str], files: [str]) -> [str] {
+    let mut next = paths
+    for file in files {
+        next = append_unique(next, file)
+    }
+    return next
+}
+
+fn append_loaded(volumes: [DiscoveredVolume], paths: [str]) -> Result<[DiscoveredVolume], schema.HelpFormatError> {
+    let mut next = volumes
+    let mut seen_ids: [str] = []
+    for mounted in volumes {
+        seen_ids = append_unique(seen_ids, mounted.book.book_id)
+    }
+    for file in paths {
+        let book = match loader.load_book(file) {
+            Ok(value) => value
+            Err(err) => return Err(schema.io_error("failed to load help volume '{file}': {err}"))
+        }
+        if not seen_ids.contains(book.book_id) {
+            seen_ids.push(book.book_id)
+            next.push(DiscoveredVolume { path: file, book: book })
+        }
+    }
+    return Ok(next)
+}
+
+pub fn discover_volumes(args: [str]) -> Result<DiscoveryResult, schema.HelpFormatError> {
+    let (explicit_files, explicit_dirs) = parse_cli_sources(args)?
+    let mut candidates: [str] = []
+    let mut scanned_dirs: [str] = []
+    candidates = append_file_candidates(candidates, explicit_files)
+    let (explicit_paths, explicit_scanned) = add_directory_group(candidates, scanned_dirs, explicit_dirs)?
+    candidates = explicit_paths
+    scanned_dirs = explicit_scanned
+
+    match env.var("AVOCET_HELP_PATH") {
+        Some(value) => {
+            let (env_paths, env_scanned) = add_directory_group(candidates, scanned_dirs, split_help_path(value))?
+            candidates = env_paths
+            scanned_dirs = env_scanned
+        }
+        none => {}
+    }
+
+    let (workspace_paths, workspace_scanned) = add_directory_group(candidates, scanned_dirs, [".avocet/help", "help"])?
+    candidates = workspace_paths
+    scanned_dirs = workspace_scanned
+
+    let user_dir = match env.var("USERPROFILE") {
+        Some(profile) => std.path.join(profile, ".avocet/help")
+        none => match env.var("HOME") {
+            Some(home) => std.path.join(home, ".avocet/help")
+            none => ""
+        }
+    }
+    let (user_paths, user_scanned) = add_directory_group(candidates, scanned_dirs, [user_dir])?
+    candidates = user_paths
+    scanned_dirs = user_scanned
+
+    let args = env.args()
+    let executable_dir = if args.len > 0 {
+        match std.path.parent(args[0]) {
+            Some(directory) => directory
+            none => ""
+        }
+    } else {
+        ""
+    }
+    if not executable_dir.is_empty() {
+        let executable_help = std.path.join(executable_dir, "help")
+        let (exe_paths, exe_scanned) = add_directory_group(candidates, scanned_dirs, [executable_help])?
+        candidates = exe_paths
+        scanned_dirs = exe_scanned
+    }
+
+    let volumes = append_loaded([], candidates)?
+    return Ok(DiscoveryResult { volumes: volumes, scanned_dirs: scanned_dirs })
+}
+
+test "help path list splits with platform separator and removes empty entries" {
+    let windows_dirs = split_path_with_separator("alpha;;beta;alpha;", ";")
+    assert windows_dirs.len == 2
+    assert windows_dirs[0] == "alpha"
+    assert windows_dirs[1] == "beta"
+    let unix_dirs = split_path_with_separator("/one:/two::/one", ":")
+    assert unix_dirs.len == 2
+    assert unix_dirs[1] == "/two"
+}
+
+test "discovery keeps the first volume when duplicate book IDs occur" {
+    let root = std.path.join(fs.temp_dir(), "tutor_discovery_priority")
+    if fs.exists(root) {
+        let _ = fs.remove_dir_all(root)
+    }
+    let _ = fs.create_dir(root)
+    let first_path = std.path.join(root, "first.avhc")
+    let second_path = std.path.join(root, "second.avhc")
+    let first_book = schema.HelpBookFile { book_id: "shared", title: "First", version: "1", category: schema.CATEGORY_PACKAGE }
+    let second_book = schema.HelpBookFile { book_id: "shared", title: "Second", version: "2", category: schema.CATEGORY_PACKAGE }
+    match loader.save_book(first_path, first_book) {
+        Ok(_) => {}
+        Err(_) => {
+            assert false
+        }
+    }
+    match loader.save_book(second_path, second_book) {
+        Ok(_) => {}
+        Err(_) => {
+            assert false
+        }
+    }
+    match append_loaded([], [first_path, second_path]) {
+        Ok(volumes) => {
+            assert volumes.len == 1
+            assert volumes[0].path == first_path
+            assert volumes[0].book.title == "First"
+        }
+        Err(_) => {
+            assert false
+        }
+    }
+    let _ = fs.remove_dir_all(root)
+}
+
+fn split_path_with_separator(value: str, separator: str) -> [str] {
+    let mut dirs: [str] = []
+    for item in value.split(separator) {
+        let dir = item.trim()
+        if not dir.is_empty() and not dirs.contains(dir) {
+            dirs.push(dir)
+        }
+    }
+    return dirs
+}
