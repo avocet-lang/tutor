@@ -105,10 +105,16 @@
 사용자가 직접 작성한 패키지나 서드파티 라이브러리(예: `terminal`)의 레퍼런스 매뉴얼을 `.avhc` 파일로 빌드하여 추가할 수 있습니다.
 
 ```bash
-# 1. 사용자 패키지(Avocet.toml + avocet doc 출력 + docs/)로부터 .avhc 도움말 파일 빌드
+# 1. API 인덱스 생성 (target/doc/llms.txt)
+avocet doc ./my-package -o ./my-package/target/doc
+
+# 2. Avocet.toml + API 인덱스 + README.md/docs/*.md로부터 .avhc 빌드
 avocet run -- build-help ./my-package -o ~/.avocet/help/my-package.avhc
 
-# 2. 특정 도움말 파일 또는 추가 도움말 디렉터리를 지정하여 뷰어 실행
+# 저작용 help-src/* 볼륨 일괄 빌드
+avocet run -- build-all-help
+
+# 특정 도움말 파일 또는 추가 도움말 디렉터리를 지정하여 뷰어 실행
 avocet run -- --help-dir ./help --open ~/.avocet/help/my-package.avhc
 ```
 

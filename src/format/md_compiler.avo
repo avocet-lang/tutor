@@ -609,6 +609,14 @@ pub fn compile_source_dir(source_dir: str) -> Result<schema.HelpBookFile, schema
     return Ok(book)
 }
 
+// Compile a standalone package guide with the same Markdown parser used by authored volumes.
+pub fn compile_markdown_document(topic_id: str, title: str, body: str) -> schema.HelpBookFile {
+    let topic = schema.TopicRecord { id: topic_id, number: "", title: title, summary: "", tags: ["guide"] }
+    let state = parse_markdown_body(topic_id, body, SourceState { toc_nodes: [], topics: [], blocks: [], symbols: [] })
+    let toc = [schema.TocNodeRecord { id: "guide-" + topic_id.replace(".", "-"), parent_id: "", order: 0, title: title, topic_id: topic_id, default_expanded: true }]
+    return schema.HelpBookFile { book_id: "guide", title: title, version: "", category: schema.CATEGORY_PACKAGE, description: "", toc_nodes: toc, topics: [topic], blocks: state.blocks, symbols: state.symbols }
+}
+
 // String-based compiler tests keep the focused parsing checks independent of file layout.
 test "markdown helpers parse explicit anchors tags table cells and ordered lists" {
     let (heading, anchor) = remove_heading_anchor("Setup and use {{#install}}")

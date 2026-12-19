@@ -1,5 +1,6 @@
 // Tutor command line entry point and basic help reader.
 use format.loader as loader
+use format.doc_importer as doc_importer
 use format.md_compiler as md_compiler
 use format.schema as schema
 use std.env
@@ -23,6 +24,7 @@ fn usage() {
     println("Usage:")
     println("  tutor [--open] <book.avhc>...")
     println("  tutor build-help <source-dir> -o <book.avhc>")
+    println("  tutor build-all-help            Build authored volumes in ./help-src")
     println("  tutor                         Read volumes in ./help and ~/.avocet/help")
     println("")
     println("Reader keys: Up/Down or PageUp/PageDown to scroll, Home to return to the beginning, q to quit.")
@@ -217,15 +219,35 @@ fn build_help(args: [str]) -> i32 {
         usage()
         return 2
     }
-    let book = match md_compiler.compile_source_dir(args[2]) {
+    let source_dir = args[2]
+    let book_result = if fs.is_file(std.path.join(source_dir, "Avocet.toml")) {
+        doc_importer.compile_package(source_dir)
+    } else {
+        md_compiler.compile_source_dir(source_dir)
+    }
+    let book = match book_result {
         Ok(value) => value
         Err(err) => {
             std.io.eprintln("tutor: {err}")
             return 1
         }
     }
+    match loader.validate_book(book) {
+        Ok(_) => {}
+        Err(err) => {
+            std.io.eprintln("tutor: invalid help volume: {err}")
+            return 1
+        }
+    }
     match loader.save_book(args[4], book) {
         Ok(_) => {
+            match loader.load_book(args[4]) {
+                Ok(_) => {}
+                Err(err) => {
+                    std.io.eprintln("tutor: saved help volume failed validation: {err}")
+                    return 1
+                }
+            }
             println("Built help volume '{book.book_id}' at {args[4]}.")
             return 0
         }
@@ -236,6 +258,54 @@ fn build_help(args: [str]) -> i32 {
     }
 }
 
+fn build_all_help(args: [str]) -> i32 {
+    if args.len != 2 {
+        usage()
+        return 2
+    }
+    let source_root = "help-src"
+    if not fs.is_dir(source_root) {
+        std.io.eprintln("tutor: authored help source directory 'help-src' does not exist")
+        return 1
+    }
+    let entries = match fs.list_dir(source_root) {
+        Ok(names) => names
+        Err(err) => {
+            std.io.eprintln("tutor: failed to list '{source_root}': {err}")
+            return 1
+        }
+    }
+    let mut built = 0
+    for entry in entries {
+        let source_dir = std.path.join(source_root, entry)
+        if fs.is_dir(source_dir) and fs.is_file(std.path.join(source_dir, "book.json")) {
+            let book = match md_compiler.compile_source_dir(source_dir) {
+                Ok(value) => value
+                Err(err) => {
+                    std.io.eprintln("tutor: failed to compile '{source_dir}': {err}")
+                    return 1
+                }
+            }
+            let output = std.path.join("help", book.book_id + ".avhc")
+            match loader.save_book(output, book) {
+                Ok(_) => {
+                    println("Built help volume at {output}.")
+                    built += 1
+                }
+                Err(err) => {
+                    std.io.eprintln("tutor: {err}")
+                    return 1
+                }
+            }
+        }
+    }
+    if built == 0 {
+        std.io.eprintln("tutor: no authored help volumes found in '{source_root}'")
+        return 1
+    }
+    return 0
+}
+
 pub fn main() -> i32 {
     let args = env.args()
     if args.len > 1 and (args[1] == "--help" or args[1] == "-h") {
@@ -244,6 +314,9 @@ pub fn main() -> i32 {
     }
     if args.len > 1 and args[1] == "build-help" {
         return build_help(args)
+    }
+    if args.len > 1 and args[1] == "build-all-help" {
+        return build_all_help(args)
     }
 
     let mut paths: [str] = []

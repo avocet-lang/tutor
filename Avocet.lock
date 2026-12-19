@@ -13,7 +13,7 @@ dependencies = []
 
 [[package]]
 name = "tutor"
-version = "0.1.2"
+version = "0.1.3"
 source = "path:."
-checksum = "sha256:17cf710d193682c808e7ed08141d85716d659cd8172226d6159501cdb31f2058"
+checksum = "sha256:8881674063347b99d22e992ccd9e1cce8d01ce6ad122e4734833095c41fb8d95"
 dependencies = ["terminal"]

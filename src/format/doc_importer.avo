@@ -1,0 +1,318 @@
+// Import package metadata and the structured Markdown emitted by `avocet doc`.
+use format.md_compiler as md_compiler
+use format.schema as schema
+use std.fs
+use std.path
+
+struct PackageMetadata {
+    name: str
+    version: str
+    exports: [str]
+}
+
+fn strip_backticks(value: str) -> str {
+    let clean = value.trim()
+    if clean.starts_with("`") and clean.ends_with("`") and clean.len >= 2 {
+        return clean.slice(1, clean.len - 1)
+    }
+    return clean
+}
+
+fn toml_string(value: str) -> str {
+    let clean = value.trim()
+    if clean.starts_with("\"") and clean.ends_with("\"") and clean.len >= 2 {
+        return clean.slice(1, clean.len - 1)
+    }
+    if clean.starts_with("'") and clean.ends_with("'") and clean.len >= 2 {
+        return clean.slice(1, clean.len - 1)
+    }
+    return ""
+}
+
+fn parse_exports(raw: str) -> [str] {
+    let mut exports: [str] = []
+    let clean = raw.replace("[", "").replace("]", "").replace("\n", " ")
+    for item in clean.split(",") {
+        let value = toml_string(item)
+        if not value.is_empty() and not exports.contains(value) {
+            exports.push(value)
+        }
+    }
+    return exports
+}
+
+pub fn read_package_metadata(package_dir: str) -> Result<PackageMetadata, schema.HelpFormatError> {
+    let manifest_path = std.path.join(package_dir, "Avocet.toml")
+    let raw = match fs.read_text(manifest_path) {
+        Ok(text) => text
+        Err(err) => return Err(schema.io_error("failed to read package manifest '{manifest_path}': {err}"))
+    }
+    let mut in_package = false
+    let mut name = ""
+    let mut version = ""
+    let mut exports_raw = ""
+    let mut reading_exports = false
+    for line in raw.split("\n") {
+        let clean = line.trim()
+        if clean.starts_with("[") and clean.ends_with("]") {
+            in_package = clean == "[package]"
+            reading_exports = false
+        }
+        if in_package {
+            if clean.starts_with("name") and clean.contains("=") {
+                name = toml_string(clean.slice(clean.find("=").unwrap_or(0) + 1, clean.len))
+            } else if clean.starts_with("version") and clean.contains("=") {
+                version = toml_string(clean.slice(clean.find("=").unwrap_or(0) + 1, clean.len))
+            } else if clean.starts_with("exports") and clean.contains("=") {
+                reading_exports = not clean.contains("]")
+                exports_raw = clean.slice(clean.find("=").unwrap_or(0) + 1, clean.len)
+            } else if reading_exports {
+                exports_raw = exports_raw + "\n" + clean
+                if clean.contains("]") {
+                    reading_exports = false
+                }
+            }
+        }
+    }
+    if name.is_empty() or version.is_empty() {
+        return Err(schema.invalid_metadata_error("Avocet.toml must define [package].name and [package].version"))
+    }
+    return Ok(PackageMetadata { name: name, version: version, exports: parse_exports(exports_raw) })
+}
+
+fn symbol_kind(signature: str) -> str {
+    if signature.contains(" fn ") or signature.starts_with("pub fn ") or signature.starts_with("pub extern fn ") {
+        return schema.SYMBOL_FN
+    }
+    if signature.contains("struct ") {
+        return schema.SYMBOL_STRUCT
+    }
+    if signature.contains("enum ") {
+        return schema.SYMBOL_ENUM
+    }
+    if signature.contains("trait ") {
+        return schema.SYMBOL_TRAIT
+    }
+    if signature.contains("const ") {
+        return schema.SYMBOL_CONST
+    }
+    return schema.SYMBOL_MODULE
+}
+
+fn topic_slug(value: str) -> str {
+    return value.replace(".", "-").replace(" ", "-").replace("/", "-")
+}
+
+fn symbol_name(qualified: str) -> str {
+    let parts = qualified.split(".")
+    if parts.is_empty() {
+        return qualified
+    }
+    return parts[parts.len - 1]
+}
+
+fn append_topic(state: schema.HelpBookFile, topic: schema.TopicRecord, node: schema.TocNodeRecord) -> schema.HelpBookFile {
+    let mut next = state
+    next.topics.push(topic)
+    next.toc_nodes.push(node)
+    return next
+}
+
+fn append_block_row(book: schema.HelpBookFile, topic_id: str, anchor: str, row: str) -> schema.HelpBookFile {
+    let mut next = book
+    let mut blocks: [schema.BlockRecord] = []
+    for original in book.blocks {
+        let mut block = original
+        if block.topic_id == topic_id and block.anchor == anchor {
+            block.rows.push(row)
+        }
+        blocks.push(block)
+    }
+    next.blocks = blocks
+    return next
+}
+
+pub fn import_llms(package_dir: str, metadata: PackageMetadata, llms_path: str) -> Result<schema.HelpBookFile, schema.HelpFormatError> {
+    let raw = match fs.read_text(llms_path) {
+        Ok(text) => text.replace("\r\n", "\n")
+        Err(err) => return Err(schema.io_error("failed to read avocet doc index '{llms_path}': {err}"))
+    }
+    let lines = raw.split("\n")
+    let mut book = schema.HelpBookFile { book_id: metadata.name, title: metadata.name + " API Reference", version: metadata.version, category: schema.CATEGORY_PACKAGE, description: "Generated API reference for " + metadata.name }
+    let mut current_topic = ""
+    let mut topic_order: i64 = 0
+    let mut block_order: i64 = 0
+    let mut current_symbol = ""
+    let mut symbol_signature = ""
+    let mut signature_added = false
+    let mut in_fence = false
+    let mut fence_lang = ""
+    let mut fence_body: [str] = []
+    let mut pending_example = false
+    let mut last_symbol_index: i64 = -1
+
+    for line in lines {
+        let clean = line.trim()
+        if clean.starts_with("## ") and not clean.starts_with("### ") {
+            let module = strip_backticks(clean.slice(3, clean.len))
+            if module != "Modules" and not module.is_empty() {
+                current_topic = module
+                current_symbol = ""
+                block_order = 0
+                let topic = schema.TopicRecord { id: module, number: module, title: module, summary: "API reference for " + module, tags: [metadata.name, module] }
+                let node = schema.TocNodeRecord { id: "module-" + topic_slug(module), order: topic_order, title: module, topic_id: module, default_expanded: false }
+                book = append_topic(book, topic, node)
+                topic_order += 1
+                last_symbol_index = -1
+            }
+        } else if clean.starts_with("### ") and not current_topic.is_empty() {
+            current_symbol = strip_backticks(clean.slice(4, clean.len))
+            if current_symbol.starts_with(metadata.name + ".") {
+                current_symbol = current_symbol
+            } else {
+                current_symbol = current_topic + "." + current_symbol
+            }
+            symbol_signature = ""
+            signature_added = false
+            pending_example = false
+            last_symbol_index = -1
+            block_order = block_order + 1
+        } else if clean.starts_with("```") {
+            if not in_fence {
+                in_fence = true
+                fence_lang = clean.slice(3, clean.len).trim()
+                fence_body = []
+            } else {
+                in_fence = false
+                let code = fence_body.join("\n")
+                if not current_symbol.is_empty() and not signature_added {
+                    symbol_signature = code
+                    let anchor = topic_slug(current_symbol)
+                    book.blocks.push(schema.BlockRecord { topic_id: current_topic, order: block_order, kind: schema.BLOCK_SIGNATURE, anchor: anchor, lang: if fence_lang.is_empty() {
+                        "avocet"
+                    } else {
+                        fence_lang
+                    }, title: current_symbol, body: code })
+                    book.symbols.push(schema.SymbolRecord { name: symbol_name(current_symbol), qualified_name: current_symbol, kind: symbol_kind(code), signature: code, topic_id: current_topic, anchor: anchor })
+                    last_symbol_index = book.symbols.len - 1
+                    signature_added = true
+                    block_order += 1
+                } else if pending_example or current_symbol.is_empty() {
+                    book.blocks.push(schema.BlockRecord { topic_id: current_topic, order: block_order, kind: schema.BLOCK_CODE, lang: if fence_lang.is_empty() {
+                        "avocet"
+                    } else {
+                        fence_lang
+                    }, title: if pending_example {
+                        "Example"
+                    } else {
+                        ""
+                    }, body: code })
+                    block_order += 1
+                    pending_example = false
+                }
+            }
+        } else if in_fence {
+            fence_body.push(line)
+        } else if not current_symbol.is_empty() and clean.starts_with("Example:") {
+            pending_example = true
+        } else if not current_symbol.is_empty() and (clean.starts_with("Contract:") or clean.starts_with("Requires:") or clean.starts_with("Ensures:") or clean.starts_with("Invariant:")) {
+            if last_symbol_index >= 0 {
+                let symbol = book.symbols[last_symbol_index]
+                let row = clean.replace("Contract: ", "").replace("Requires: ", "requires ").replace("Ensures: ", "ensures ").replace("Invariant: ", "invariant ")
+                book = append_block_row(book, current_topic, symbol.anchor, row)
+            }
+        } else if not current_symbol.is_empty() and (clean.starts_with("- `") or clean.starts_with("- `pub ")) {
+            if signature_added {
+                book = append_block_row(book, current_topic, topic_slug(current_symbol), clean.slice(2, clean.len))
+            }
+        } else if not current_topic.is_empty() and not clean.is_empty() and not clean.starts_with("#") and not clean.starts_with("[") and not clean.starts_with("-") {
+            if not current_symbol.is_empty() and not signature_added and symbol_signature.is_empty() {
+                symbol_signature = clean
+            }
+        }
+    }
+    if in_fence {
+        return Err(schema.json_syntax_error("unterminated fenced code block in '{llms_path}'"))
+    }
+    if book.topics.is_empty() {
+        return Err(schema.invalid_metadata_error("avocet doc index contains no documented modules: '{llms_path}'"))
+    }
+    if book.symbols.is_empty() {
+        return Err(schema.invalid_metadata_error("avocet doc index contains no documented public symbols: '{llms_path}'"))
+    }
+    return Ok(book)
+}
+
+fn merge_book(target: mut schema.HelpBookFile, source: schema.HelpBookFile, parent_id: str, starting_order: i64) {
+    for topic in source.topics {
+        target.topics.push(topic)
+    }
+    for node in source.toc_nodes {
+        let parent = if node.parent_id.is_empty() {
+            parent_id
+        } else {
+            node.parent_id
+        }
+        target.toc_nodes.push(schema.TocNodeRecord { id: node.id, parent_id: parent, order: starting_order + node.order, title: node.title, topic_id: node.topic_id, default_expanded: node.default_expanded })
+    }
+    for block in source.blocks {
+        target.blocks.push(block)
+    }
+}
+
+pub fn compile_package(package_dir: str) -> Result<schema.HelpBookFile, schema.HelpFormatError> {
+    let metadata = read_package_metadata(package_dir)?
+    let target_doc = std.path.join(package_dir, "target/doc/llms.txt")
+    let root_llms = std.path.join(package_dir, "llms.txt")
+    let llms_path = if fs.is_file(target_doc) {
+        target_doc
+    } else {
+        root_llms
+    }
+    if not fs.is_file(llms_path) {
+        return Err(schema.io_error("missing avocet doc index; run 'avocet doc {package_dir} -o {package_dir}/target/doc' before 'tutor build-help'"))
+    }
+    let mut book = import_llms(package_dir, metadata, llms_path)?
+    let guides_id = "package-guides"
+    let mut guide_order: i64 = 0
+    let readme = std.path.join(package_dir, "README.md")
+    if fs.is_file(readme) {
+        let content = fs.read_text(readme).map_err(|e| schema.io_error("failed to read '{readme}': {e}"))?
+        let topic_id = "guide.readme"
+        let guide = md_compiler.compile_markdown_document(topic_id, "Package Guide: README", content)
+        merge_book(book, guide, guides_id, guide_order)
+        guide_order += 1
+    }
+    let docs_dir = std.path.join(package_dir, "docs")
+    if fs.is_dir(docs_dir) {
+        let files = match fs.list_dir(docs_dir) {
+            Ok(names) => names
+            Err(err) => return Err(schema.io_error("failed to list package docs '{docs_dir}': {err}"))
+        }
+        for file in files {
+            if file.ends_with(".md") and fs.is_file(std.path.join(docs_dir, file)) {
+                let file_path = std.path.join(docs_dir, file)
+                let content = fs.read_text(file_path).map_err(|e| schema.io_error("failed to read '{file_path}': {e}"))?
+                let stem = file.replace(".md", "")
+                let topic_id = "guide." + topic_slug(stem)
+                let title = "Package Guide: " + stem
+                let guide = md_compiler.compile_markdown_document(topic_id, title, content)
+                merge_book(book, guide, guides_id, guide_order)
+                guide_order += 1
+            }
+        }
+    }
+    if guide_order > 0 {
+        let guide_node = schema.TocNodeRecord { id: guides_id, order: 0, title: "Package Guides", default_expanded: true }
+        let mut nodes: [schema.TocNodeRecord] = [guide_node]
+        for node in book.toc_nodes {
+            if node.id.starts_with("guide-") {
+                nodes.push(schema.TocNodeRecord { id: node.id, parent_id: guides_id, order: node.order, title: node.title, topic_id: node.topic_id, default_expanded: node.default_expanded })
+            } else {
+                nodes.push(schema.TocNodeRecord { id: node.id, parent_id: node.parent_id, order: node.order + 1, title: node.title, topic_id: node.topic_id, default_expanded: node.default_expanded })
+            }
+        }
+        book.toc_nodes = nodes
+    }
+    return Ok(book)
+}
